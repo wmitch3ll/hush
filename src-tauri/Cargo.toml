@@ -46,6 +46,18 @@ codegen-units = 16
 panic = "abort"
 strip = true
 
+# The ad-blocker runs on every network request, so it gets full speed optimisation while the rest of the app stays size-optimised.
+[profile.release.package.adblock]
+opt-level = 3
+[profile.release.package.regex]
+opt-level = 3
+[profile.release.package.regex-automata]
+opt-level = 3
+[profile.release.package.aho-corasick]
+opt-level = 3
+[profile.release.package.memchr]
+opt-level = 3
+
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"   # keep in lockstep with the version wry/tauri resolves (cargo tree -i webview2-com)
 windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Memory", "Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Power"] }

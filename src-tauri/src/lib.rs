@@ -779,7 +779,7 @@ pub fn run() {
             mobile::open_tab, mobile::switch_tab, mobile::close_tab, mobile::navigate, mobile::nav,
             mobile::clear_data, mobile::set_chrome_inset, mobile::set_web_prefs])
         .setup(mobile::setup);
-    b.run(tauri::generate_context!()).expect("hush failed to start");
+    b.build(tauri::generate_context!()).expect("hush failed to start").run(|app, ev| { if let tauri::RunEvent::Exit = ev { store::flush_all(app); } });
 }
 
 /// Security regression tests (run in CI on Windows, macOS and Linux).

@@ -60,6 +60,10 @@ pub fn load_history(app: &AppHandle) -> Vec<Hist> {
     fs::read_to_string(dir(app).join("history.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 pub fn save_history(app: &AppHandle, h: &[Hist]) {
+    if h.is_empty() { write_history(app, h); return; }   // clearing is immediate
+    HIST_DIRTY.store(true, SeqCst); schedule(app);
+}
+fn write_history(app: &AppHandle, h: &[Hist]) {
     let p = dir(app).join("history.json");
     if h.is_empty() { let _ = fs::remove_file(p); return; }
     if let Ok(j) = serde_json::to_string(h) { let tmp = dir(app).join("history.json.tmp"); if fs::write(&tmp, j).is_ok() { let _ = fs::rename(tmp, p); } }
@@ -73,12 +77,38 @@ pub fn dir(app: &AppHandle) -> PathBuf {
 pub fn load(app: &AppHandle) -> Store {
     fs::read_to_string(dir(app).join("store.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
-pub fn save(app: &AppHandle, s: &Store) {
-    if let Ok(j) = serde_json::to_string_pretty(s) {
-        let tmp = dir(app).join("store.json.tmp");
-        if fs::write(&tmp, j).is_ok() { let _ = fs::rename(tmp, dir(app).join("store.json")); } // atomic-ish
+// Saving used to rewrite the whole (pretty-printed) file on the spot, under a lock, for every blocked-request batch and every page visit.
+// Now a save just marks the data as changed; one background write a moment later covers everything that changed in between.
+static STORE_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HIST_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FLUSH_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+use std::sync::atomic::Ordering::SeqCst;
+fn schedule(app: &AppHandle) {
+    if FLUSH_PENDING.swap(true, SeqCst) { return; }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        FLUSH_PENDING.store(false, SeqCst);
+        let a2 = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || flush_all(&a2)).await;
+    });
+}
+/// Write anything waiting. Called by the timer above and when the app exits.
+pub fn flush_all(app: &AppHandle) {
+    let st = app.state::<crate::AppState>();
+    if STORE_DIRTY.swap(false, SeqCst) {
+        let snapshot = st.store.lock().clone();
+        if let Ok(j) = serde_json::to_string(&snapshot) {
+            let tmp = dir(app).join("store.json.tmp");
+            if fs::write(&tmp, j).is_ok() { let _ = fs::rename(tmp, dir(app).join("store.json")); } // atomic-ish
+        }
+    }
+    if HIST_DIRTY.swap(false, SeqCst) {
+        let h = st.history.lock().clone();
+        write_history(app, &h);
     }
 }
+pub fn save(app: &AppHandle, _s: &Store) { STORE_DIRTY.store(true, SeqCst); schedule(app); }
 /// Updated lists downloaded by the user (if any). None -> use the bundled lists.
 pub fn lists_override(app: &AppHandle) -> Option<Vec<String>> {
     let rd = fs::read_dir(dir(app).join("lists")).ok()?;
