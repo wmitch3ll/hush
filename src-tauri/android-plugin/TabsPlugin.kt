@@ -483,6 +483,9 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                 val u = r.url.toString()
                 if (r.isForMainFrame) {
                     t.page = u
+                    // "Always open through Tor" while Tor is off: nothing is requested from the site; the app turns Tor on, then reloads.
+                    try { if (!torOn && Native.torSite(u)) { emit("torNeeded", JSObject().apply { put("id", t.id); put("url", u) })
+                        return WebResourceResponse("text/html", "utf-8", 200, "OK", emptyMap(), TOR_HTML.byteInputStream()) } } catch (e: Throwable) {}
                     // Focus mode: a friendly page instead of the distracting site.
                     try { if (Native.focusBlock(u)) return WebResourceResponse("text/html", "utf-8", 200, "OK", emptyMap(), FOCUS_HTML.byteInputStream()) } catch (e: Throwable) {}
                 }
@@ -510,7 +513,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                     "hush-groq" -> { val k = r.url.getQueryParameter("k") ?: ""
                         if (Uri.parse(t.page).host == "console.groq.com" && k.startsWith("gsk_") && k.length < 200 && k.all { it.isLetterOrDigit() || it == '_' })
                             emit("groqKey", JSObject().apply { put("key", k); put("id", t.id) }); true }
-                    "hush-peek" -> { val u = r.url.getQueryParameter("u") ?: ""; if (u.startsWith("https://") || u.startsWith("http://")) emit("linkTab", JSObject().apply { put("url", u) }); true }
+                    "hush-peek" -> { val u = r.url.getQueryParameter("u") ?: ""; if (u.startsWith("https://") || u.startsWith("http://")) emit("linkTab", JSObject().apply { put("url", u); put("id", t.id) }); true }
                     "hush-gesture" -> { val h = (r.url.host ?: "").lowercase()
                         if (h.startsWith("a-") && h.length < 20 && h.drop(2).all { it in 'a'..'z' }) emit("gesture", JSObject().apply { put("action", h.drop(2)) })
                         else if (h.length in 1..4 && h.all { it in "lrudt" }) emit("gesture", JSObject().apply { put("g", h.uppercase()) }); true }
@@ -587,6 +590,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
           val pdf = (mime ?: "").contains("pdf", true) || (Uri.parse(url).path ?: "").endsWith(".pdf", true)
           // PDFs open in Hush's own viewer (the chrome decides; "Save" there calls downloadUrl). Not for private or Tor tabs.
           if (!t.priv && pdf && !torOn && url.startsWith("https://")) emit("pdf", JSObject().apply { put("url", url); put("name", URLUtil.guessFileName(url, cd, mime)); put("ua", ua ?: ""); put("cookie", CookieManager.getInstance().getCookie(url) ?: "") })
+          // Android's own download service can't use Tor, so in Tor mode a download would show the site your real address.
+          else if (torOn) emit("download", JSObject().apply { put("name", URLUtil.guessFileName(url, cd, mime)); put("state", "failed"); put("error", "downloads are off in Tor mode — they would bypass Tor") })
           else if (!t.priv) download(url, ua, cd, mime) else emit("download", JSObject().apply {
             put("name", URLUtil.guessFileName(url, cd, mime)); put("state", "failed"); put("error", "downloads are off in private tabs") }) }
         w.setFindListener { index, count, done -> if (done) emit("find", JSObject().apply { put("index", if (count == 0) 0 else index + 1); put("count", count) }) }
@@ -594,12 +599,12 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         w.setOnLongClickListener {
             val h = w.hitTestResult
             when (h.type) {
-                WebView.HitTestResult.SRC_ANCHOR_TYPE -> { emit("longpress", JSObject().apply { put("url", h.extra ?: ""); put("kind", "link") }); true }
+                WebView.HitTestResult.SRC_ANCHOR_TYPE -> { emit("longpress", JSObject().apply { put("id", t.id); put("url", h.extra ?: ""); put("kind", "link") }); true }
                 WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
-                    val msg = Handler(Looper.getMainLooper()) { m -> emit("longpress", JSObject().apply {
+                    val msg = Handler(Looper.getMainLooper()) { m -> emit("longpress", JSObject().apply { put("id", t.id);
                         put("url", m.data.getString("url") ?: h.extra ?: ""); put("kind", "link") }); true }.obtainMessage()
                     w.requestFocusNodeHref(msg); true }
-                WebView.HitTestResult.IMAGE_TYPE -> { emit("longpress", JSObject().apply { put("url", h.extra ?: ""); put("kind", "image") }); true }
+                WebView.HitTestResult.IMAGE_TYPE -> { emit("longpress", JSObject().apply { put("id", t.id); put("url", h.extra ?: ""); put("kind", "image") }); true }
                 else -> false
             }
         }
@@ -680,7 +685,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     /** Open a finished download with the app that handles its type. */
     @InvokeArg class UrlArgs { var url: String = ""; var ua: String = "" }
     /** Save a link to Downloads (used by the PDF viewer's Save button). */
-    @Command fun downloadUrl(i: Invoke) { val a = i.parseArgs(UrlArgs::class.java); act.runOnUiThread { download(a.url, a.ua, null, if (a.url.contains(".pdf", true)) "application/pdf" else null); i.resolve() } }
+    @Command fun downloadUrl(i: Invoke) { val a = i.parseArgs(UrlArgs::class.java); if (torOn) return i.reject("Downloads are off in Tor mode — they would bypass Tor"); act.runOnUiThread { download(a.url, a.ua, null, if (a.url.contains(".pdf", true)) "application/pdf" else null); i.resolve() } }
     /** Is Hush exempt from battery optimization? Without it Android may freeze the app and delay Murmur messages and game alerts. */
     @Command fun batteryState(i: Invoke) { val pm = act.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
         i.resolve(JSObject().put("ok", pm.isIgnoringBatteryOptimizations(act.packageName))) }
@@ -1042,6 +1047,49 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             } }
         i.resolve() }
 
+    // ---------- Cards over the page ----------
+    // Pages are native views drawn above Hush's own screen, so a notice drawn by that screen is hidden behind the page.
+    // These are native too: short notices, download progress, new messages. Tapping reports back ("card" event).
+    private class CardV(val root: android.widget.LinearLayout, val ini: android.widget.TextView, val title: android.widget.TextView, val text: android.widget.TextView,
+        val bar: android.widget.ProgressBar, val btn: android.widget.TextView) { var hide: Runnable? = null }
+    private val cards = HashMap<String, CardV>()
+    @Command fun card(i: Invoke) { val a = i.parseArgs(CardArgs::class.java); act.runOnUiThread { try { showCard(a) } catch (e: Throwable) {} }; i.resolve() }
+    private fun dropCard(id: String) { val c = cards.remove(id) ?: return; c.hide?.let { c.root.removeCallbacks(it) }
+        c.root.animate().alpha(0f).setDuration(140).withEndAction { (c.root.parent as? ViewGroup)?.removeView(c.root) }.start() }
+    private fun showCard(a: CardArgs) {
+        if (!a.show) return dropCard(a.id)
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        val c = cards[a.id] ?: run {
+            fun tv(size: Float, bold: Boolean, col: Int) = android.widget.TextView(act).apply { textSize = size; setTextColor(col); if (bold) typeface = android.graphics.Typeface.DEFAULT_BOLD; ellipsize = android.text.TextUtils.TruncateAt.END }
+            val root = android.widget.LinearLayout(act).apply { orientation = android.widget.LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(10), dp(12), dp(10)); elevation = dp(24).toFloat(); isClickable = true
+                background = android.graphics.drawable.GradientDrawable().apply { setColor(0xF21D1D22.toInt()); cornerRadius = dp(18).toFloat(); setStroke(dp(1), 0x2EFFFFFF) } }
+            val ini = tv(14f, true, 0xFFFFFFFF.toInt()).apply { gravity = android.view.Gravity.CENTER }
+            root.addView(ini, android.widget.LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(12) })
+            val col = android.widget.LinearLayout(act).apply { orientation = android.widget.LinearLayout.VERTICAL }
+            val title = tv(14f, true, 0xFFFFFFFF.toInt()).apply { maxLines = 1 }; val text = tv(13f, false, 0xFFD6D6DC.toInt()).apply { maxLines = 3 }
+            val bar = android.widget.ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+            col.addView(title, android.widget.LinearLayout.LayoutParams(-1, wrap)); col.addView(bar, android.widget.LinearLayout.LayoutParams(-1, dp(8)).apply { topMargin = dp(4); bottomMargin = dp(2) }); col.addView(text, android.widget.LinearLayout.LayoutParams(-1, wrap))
+            root.addView(col, android.widget.LinearLayout.LayoutParams(0, wrap, 1f))
+            val btn = tv(14f, true, 0xFF7CC7FF.toInt()).apply { setPadding(dp(14), dp(10), dp(4), dp(10)); maxLines = 1 }
+            root.addView(btn, android.widget.LinearLayout.LayoutParams(wrap, wrap))
+            root.setOnClickListener { emit("card", JSObject().apply { put("id", a.id); put("a", "tap") }) }
+            btn.setOnClickListener { emit("card", JSObject().apply { put("id", a.id); put("a", "action") }) }
+            root.alpha = 0f; act.findViewById<ViewGroup>(android.R.id.content).addView(root); root.animate().alpha(1f).setDuration(140).start()
+            CardV(root, ini, title, text, bar, btn).also { cards[a.id] = it } }
+        fun vis(v: android.view.View, on: Boolean) { v.visibility = if (on) android.view.View.VISIBLE else android.view.View.GONE }
+        vis(c.ini, a.ini.isNotEmpty()); c.ini.text = a.ini
+        if (a.ini.isNotEmpty()) c.ini.background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(try { android.graphics.Color.parseColor(a.color) } catch (e: Throwable) { 0xFF2A9D8F.toInt() }) }
+        vis(c.title, a.title.isNotEmpty()); c.title.text = a.title; vis(c.text, a.text.isNotEmpty()); c.text.text = a.text
+        vis(c.bar, a.progress >= -1); c.bar.isIndeterminate = a.progress == -1; if (a.progress >= 0) c.bar.progress = a.progress.coerceIn(0, 100)
+        vis(c.btn, a.action.isNotEmpty()); c.btn.text = a.action
+        c.root.layoutParams = FrameLayout.LayoutParams(-1, wrap).apply { gravity = if (a.top) android.view.Gravity.TOP else android.view.Gravity.BOTTOM
+            setMargins(dp(12), topPx + dp(10), dp(12), bottomPx + dp(14)) }
+        c.root.bringToFront()
+        c.hide?.let { c.root.removeCallbacks(it) }; c.hide = null
+        if (a.ms > 0) { val r = Runnable { if (cards[a.id] === c) dropCard(a.id) }; c.hide = r; c.root.postDelayed(r, a.ms.toLong()) }
+    }
+
     // ---------- Peek: a link in a floating card over the page ----------
     private fun dp(v: Int) = (v * act.resources.displayMetrics.density).toInt()
     @Command fun peek(i: Invoke) { val u = i.parseArgs(Args::class.java).url
@@ -1049,7 +1097,9 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         act.runOnUiThread {
             closePeek(false)
             val id = "t" + java.util.UUID.randomUUID().toString().take(8)
-            val t = Tab(id, u, null); val w = make(t).also { it.loadUrl(u) }; t.wv = w; peekTab = t
+            // A preview from a private tab stays private; from a workspace with its own sign-ins, it keeps them.
+            val from = active?.let { tabs[it] }
+            val t = Tab(id, u, null, priv = from?.priv ?: false, space = from?.space ?: ""); val w = make(t).also { it.loadUrl(u) }; t.wv = w; peekTab = t
             val shade = FrameLayout(act).apply { setBackgroundColor(0x99000000.toInt()); isClickable = true; setOnClickListener { closePeek(true) } }
             val card = android.widget.LinearLayout(act).apply { orientation = android.widget.LinearLayout.VERTICAL
                 background = android.graphics.drawable.GradientDrawable().apply { setColor(0xFF161616.toInt()); cornerRadius = dp(18).toFloat() }
@@ -1072,7 +1122,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         val t = peekTab ?: return; val w = t.wv ?: return
         (w.parent as? ViewGroup)?.removeView(w); peekBox?.let { (it.parent as? ViewGroup)?.removeView(it) }; peekBox = null; peekTab = null
         tabs[t.id] = t; active = t.id; visible = true; render()
-        emit("peek", JSObject().apply { put("state", "expanded"); put("id", t.id); put("url", t.url) }) }
+        emit("peek", JSObject().apply { put("state", "expanded"); put("id", t.id); put("priv", t.priv); put("url", t.url) }) }
     @Command fun peekClose(i: Invoke) { act.runOnUiThread { closePeek(true) }; i.resolve() }
 
     // ---------- Screenshot (visible area) + save to Pictures/Hush ----------
@@ -1121,6 +1171,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     @InvokeArg class NavArgs { var action: String = "" }
     @InvokeArg class Args { var url: String = ""; var isPrivate: Boolean = false; var space: String = "" }
     @InvokeArg class IdArgs { var id: String = "" }
+    @InvokeArg class CardArgs { var id: String = ""; var show: Boolean = true; var title: String = ""; var text: String = ""; var action: String = ""; var ini: String = ""; var color: String = ""; var top: Boolean = false; var ms: Int = 2600; var progress: Int = -2 }
     @InvokeArg class MixArgs { var on: Boolean = false }
     @InvokeArg class RatioArgs { var id: String = ""; var delta: Float = 0f; var even: Boolean = false }
     @InvokeArg class SplitModeArgs { var mode: String = "grid"; var awake: Boolean = true }
@@ -1164,6 +1215,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         private const val BG_PLAY_JS = "(()=>{if(window.__hushBg)return;window.__hushBg=1;try{Object.defineProperty(document,'visibilityState',{get:()=>'visible'});" +
             "Object.defineProperty(document,'hidden',{get:()=>false});Object.defineProperty(document,'webkitVisibilityState',{get:()=>'visible'});" +
             "for(const e of ['visibilitychange','webkitvisibilitychange','pagehide','blur'])addEventListener(e,x=>x.stopImmediatePropagation(),true)}catch(e){}})()"
+        private const val TOR_HTML = "<!doctype html><meta name=viewport content='width=device-width'><title>Tor</title>" +
+            "<body style='margin:0;display:grid;place-items:center;height:100vh;font:16px system-ui;background:#111;color:#eee'><p style='text-align:center;padding:24px'>This site only opens through Tor.</p>"
         private const val FOCUS_HTML = "<!doctype html><meta name=viewport content='width=device-width'><title>Focus mode</title>" +
             "<body style='margin:0;display:grid;place-items:center;height:100vh;font:16px system-ui;background:#111;color:#eee;text-align:center'>" +
             "<div><div style='font:300 54px Georgia,serif'>hush.</div><p>Focus mode is on.<br>This site is paused for now.</p></div>"

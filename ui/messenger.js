@@ -215,6 +215,7 @@ window.HushMsg = function (A) {
     let r; try { if (!N.verifyEvent(wrap)) return; r = N.nip59.unwrapEvent(wrap, sk); } catch { return; }
     if (ECHO_KINDS.has(r.kind)) { if (!contacts()[r.pubkey]?.blocked) hooks.echo.forEach(f => { try { f(r, 'private'); } catch (e) {} }); return; }   // Echo (private posts)
     if (r.kind === K_SYNC) { if (r.pubkey !== me || now() - r.created_at > 14 * 86400) return; let j; try { j = JSON.parse(r.content); } catch { return; } if (j && j.t === 'read') { const un = LS.get('unread', {}); if (typeof j.k === 'string' && un[j.k]) { const last = (chats()[j.k] || []).filter(m => m.from !== 'me').pop(); if (!last || (last.at || 0) <= (+j.at || 0)) { delete un[j.k]; LS.set('unread', un); A.clearNotif && A.clearNotif(j.k); badge(); if (view.open) repaint(); } } return; }
+      if (j && j.t === 'call') { call.otherDevice(j.id); return; }
       hooks.sync.forEach(f => { try { f(j, r.created_at); } catch (e) {} }); return; }   // browser sync between my own devices
     const ps = r.tags.filter(t => t[0] === 'p').map(t => t[1]).filter(p => /^[0-9a-f]{64}$/.test(p));
     const key = keyOf([r.pubkey, ...ps]) || (r.pubkey === me ? 'self' : ''); if (!key) return;
@@ -699,7 +700,7 @@ window.HushMsg = function (A) {
 .hm-view .bar{display:flex;gap:10px;margin-top:12px}.hm-view .bar button{color:#fff;background:#fff2;padding:9px 16px;border-radius:12px;font-weight:600}
 .hm-pick{display:flex!important;gap:12px;align-items:center;padding:8px 14px;width:100%}.hm-pick input{width:20px;height:20px;accent-color:var(--acc)}
 .hm-sw{width:44px;height:26px;border-radius:99px;background:var(--line);position:relative;flex:none}.hm-sw::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:left .15s}.hm-sw.on{background:var(--acc)}.hm-sw.on::after{left:21px}
-.hm-call{position:fixed;inset:0;z-index:2000;background:#0b0b0e;color:#fff;display:none;flex-direction:column;align-items:center;justify-content:center;font-family:system-ui}.hm-call.on{display:flex}.hm-call video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none}.hm-call.video #cl-r{display:block}.hm-call.video #cl-l{display:block;inset:auto;right:14px;bottom:110px;width:96px;height:140px;border-radius:14px;z-index:2;border:1px solid #fff3}.hm-call .cl-top{position:relative;z-index:2;text-align:center;text-shadow:0 1px 8px #000a;margin-bottom:auto;padding-top:calc(env(safe-area-inset-top,0px) + 70px)}.hm-call .cl-top b{display:block;font-size:26px}.hm-call .cl-top small{font-size:15px;opacity:.85}.hm-call .cl-bar{position:relative;z-index:3;display:flex;gap:18px;padding:0 0 calc(env(safe-area-inset-bottom,0px) + 36px)}.hm-call .cl-bar button{all:unset;width:62px;height:62px;border-radius:50%;background:#ffffff26;display:grid;place-items:center;cursor:pointer;backdrop-filter:blur(8px)}.hm-call .cl-bar button svg{width:26px;height:26px;stroke:#fff;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.hm-call .cl-bar .ok{background:#22c55e}.hm-call .cl-bar .bad{background:#ef4444}.hm-call .cl-bar .bad svg{transform:rotate(135deg)}.hm-call .cl-bar .off{background:#fff;}.hm-call .cl-bar .off svg{stroke:#000}.hm-dot{width:10px;height:10px;border-radius:50%;flex:none;background:#9ca3af}.hm-dot.on{background:#22c55e}.hm-dot.bad{background:#ef4444}.hm-dot.mid{background:#f59e0b}.hm-opt{display:flex;align-items:center;gap:10px;margin-top:10px}.hm-opt div{flex:1}.hm-opt small{display:block;color:var(--mute);font-size:12px}
+.hm-call{position:fixed;inset:0;z-index:2000;background:#0b0b0e;color:#fff;display:none;flex-direction:column;align-items:center;justify-content:center;font-family:system-ui}.hm-call.on{display:flex}.hm-call video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none}.hm-call.video #cl-r{display:block}.hm-call.video #cl-l{display:block;inset:auto;right:14px;bottom:110px;width:96px;height:140px;border-radius:14px;z-index:2;border:1px solid #fff3}.hm-call .cl-top{position:relative;z-index:2;text-align:center;text-shadow:0 1px 8px #000a;margin-bottom:auto;padding-top:calc(env(safe-area-inset-top,0px) + 70px)}.hm-call .cl-top i{display:grid;place-items:center;width:112px;height:112px;border-radius:50%;margin:0 auto 18px;font:700 40px system-ui;font-style:normal;color:#fff}.hm-call.video .cl-top i{display:none}.hm-call .cl-top b{display:block;font-size:26px}.hm-call .cl-top small{font-size:15px;opacity:.85}.hm-call .cl-bar{position:relative;z-index:3;display:flex;gap:18px;padding:0 0 calc(env(safe-area-inset-bottom,0px) + 36px)}.hm-call .cl-bar button{all:unset;width:62px;height:62px;border-radius:50%;background:#ffffff26;display:grid;place-items:center;cursor:pointer;backdrop-filter:blur(8px)}.hm-call .cl-bar button svg{width:26px;height:26px;stroke:#fff;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.hm-call .cl-bar .ok{background:#22c55e}.hm-call .cl-bar .bad{background:#ef4444}.hm-call .cl-bar .bad svg{transform:rotate(135deg)}.hm-call .cl-bar .off{background:#fff;}.hm-call .cl-bar .off svg{stroke:#000}.hm-dot{width:10px;height:10px;border-radius:50%;flex:none;background:#9ca3af}.hm-dot.on{background:#22c55e}.hm-dot.bad{background:#ef4444}.hm-dot.mid{background:#f59e0b}.hm-opt{display:flex;align-items:center;gap:10px;margin-top:10px}.hm-opt div{flex:1}.hm-opt small{display:block;color:var(--mute);font-size:12px}
 .hm-drop{outline:3px dashed var(--acc);outline-offset:-8px}
 .hm-pq{display:block;margin-bottom:8px}.hm-m.pollb{min-width:240px}.hm-po{display:flex!important;align-items:center;gap:8px;width:100%;position:relative;overflow:hidden;padding:8px 10px;margin:4px 0;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 25%,transparent)}
 .hm-po i{position:absolute;left:0;top:0;bottom:0;background:color-mix(in srgb,currentColor 14%,transparent)}.hm-po span{position:relative;flex:1}.hm-po em{position:relative;font-style:normal;font-weight:700}.hm-po.on{border-color:currentColor;font-weight:600}
@@ -1390,7 +1391,8 @@ window.HushMsg = function (A) {
   // the call audio/video then goes straight between the two devices (WebRTC, encrypted). Because that part can't go through Tor,
   // what it reveals depends on the choice in Connection → Calls: same network only (reveals nothing), your own relay server, or a public helper.
   const call = (() => {
-    let c = null, tick = 0, ringT = 0, ui = null;
+    let c = null, tick = 0, ringT = 0, ui = null; const done = new Set();   // calls already over (or answered on another device)
+    const elsewhere = id => { try { api.syncSend({ t: 'call', id }); } catch {} };
     const mode = () => prefs().callMode || 'lan';
     const iceCfg = () => { const p = prefs(), m = mode(); if (m === 'turn' && p.turn) return { iceServers: [{ urls: p.turn, username: p.turnUser || undefined, credential: p.turnPass || undefined }], iceTransportPolicy: 'relay' };
       if (m === 'stun') return { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }; return { iceServers: [] }; };
@@ -1399,22 +1401,23 @@ window.HushMsg = function (A) {
       pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); } }); });
     const fmt = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
     function build() { if (ui) return ui; const d = document.createElement('div'); d.className = 'hm-call';
-      d.innerHTML = `<video id=cl-r autoplay playsinline></video><video id=cl-l autoplay playsinline muted></video><div class=cl-top><b id=cl-n></b><small id=cl-s></small></div>
+      d.innerHTML = `<video id=cl-r autoplay playsinline></video><video id=cl-l autoplay playsinline muted></video><div class=cl-top><i id=cl-av></i><b id=cl-n></b><small id=cl-s></small></div>
         <div class=cl-bar><button id=cl-acc class=ok aria-label=Answer>${I.phone}</button><button id=cl-mic aria-label=Mute>${I.mic}</button><button id=cl-cam aria-label=Camera>${I.cam}</button><button id=cl-end class=bad aria-label=End>${I.phone}</button></div>`;
       document.body.append(d); ui = d; return d; }
-    function paint(txt) { const d = build(), q = x => d.querySelector(x); d.classList.add('on'); d.classList.toggle('video', !!c.video);
+    function paint(txt) { const d = build(), q = x => d.querySelector(x); d.classList.add('on'); if (!c.shown) { c.shown = true; A.calling && A.calling(true); } d.classList.toggle('video', !!c.video);
+      const av = q('#cl-av'); av.textContent = initials(nameOf(c.key)); av.style.background = colorOf(c.key);
       q('#cl-n').textContent = chatName(c.key); q('#cl-s').textContent = txt || '';
       q('#cl-acc').style.display = c.state === 'in' ? '' : 'none'; q('#cl-mic').style.display = c.state === 'live' ? '' : 'none'; q('#cl-cam').style.display = c.state === 'live' && c.video ? '' : 'none';
       q('#cl-acc').onclick = accept; q('#cl-end').onclick = () => end(c && c.state === 'in' ? 'Declined' : '', true);
       q('#cl-mic').onclick = () => { c.mute = !c.mute; c.local?.getAudioTracks().forEach(t => t.enabled = !c.mute); q('#cl-mic').classList.toggle('off', c.mute); };
       q('#cl-cam').onclick = () => { c.cam = !c.cam; c.local?.getVideoTracks().forEach(t => t.enabled = !c.cam); q('#cl-cam').classList.toggle('off', c.cam); }; }
     function note(text) { if (!c) return; const all = chats(), list = all[c.key] || (all[c.key] = []); list.push({ id: 'c' + Date.now(), sys: true, text, at: Date.now(), from: 'me' }); LS.set('chats', all); if (view.open) repaint(); }
-    function end(why, tell) { if (!c) return; const k = c.key, id = c.id, was = c.state, dur = c.t0 ? Math.round((Date.now() - c.t0) / 1000) : 0;
+    function end(why, tell, other) { if (!c) return; if (c.state === 'in' && tell) elsewhere(c.id); const k = c.key, id = c.id, was = c.state, dur = c.t0 ? Math.round((Date.now() - c.t0) / 1000) : 0;
       if (tell) { try { sig(k, { t: 'end', id }); } catch {} }
       clearInterval(tick); clearTimeout(ringT); try { c.pc && c.pc.close(); } catch {} c.local && c.local.getTracks().forEach(t => t.stop());
       const incomingMissed = was === 'in' && !tell;
-      note((c.video ? 'Video call' : 'Voice call') + (dur ? ' · ' + fmt(dur) : incomingMissed ? ' · missed' : c.out ? ' · no answer' : why ? ' · ' + why.toLowerCase() : ''));
-      const d = ui; if (d) { d.classList.remove('on'); d.querySelector('#cl-r').srcObject = null; d.querySelector('#cl-l').srcObject = null; } c = null;
+      if (!other) note((c.video ? 'Video call' : 'Voice call') + (dur ? ' · ' + fmt(dur) : incomingMissed ? ' · missed' : c.out ? ' · no answer' : why ? ' · ' + why.toLowerCase() : ''));
+      const d = ui; if (d) { d.classList.remove('on'); d.querySelector('#cl-r').srcObject = null; d.querySelector('#cl-l').srcObject = null; } if (c.shown) A.calling && A.calling(false); A.clearNotif && A.clearNotif('call'); done.add(id); c = null;
       if (why && why !== 'Declined' && !dur && !incomingMissed) A.toast(why); }
     async function media(video) { try { return await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: video ? { facingMode: 'user' } : false }); }
       catch { A.toast('Murmur needs microphone' + (video ? ' and camera' : '') + ' access for calls'); return null; } }
@@ -1439,21 +1442,24 @@ window.HushMsg = function (A) {
     async function accept() { if (!c || c.state !== 'in') return; const j = c.offer, st = await media(j.v); if (!st) return end('', true);
       c.local = st; c.state = 'connecting'; const pc = c.pc = newPc(); st.getTracks().forEach(t => pc.addTrack(t, st)); build().querySelector('#cl-l').srcObject = st; paint('Connecting…');
       try { await pc.setRemoteDescription({ type: 'offer', sdp: j.sdp }); await pc.setLocalDescription(await pc.createAnswer()); await gather(pc); if (!c || c.pc !== pc) return;
-        sig(c.key, { t: 'answer', id: c.id, sdp: pc.localDescription.sdp }); clearTimeout(ringT); ringT = setTimeout(() => c && c.state !== 'live' && end('Couldn’t connect', true), 30000);
+        sig(c.key, { t: 'answer', id: c.id, sdp: pc.localDescription.sdp }); elsewhere(c.id); clearTimeout(ringT); ringT = setTimeout(() => c && c.state !== 'live' && end('Couldn’t connect', true), 30000);
       } catch (e) { end('Couldn’t connect', true); } }
     async function remote(key, j) {
       if (!j || typeof j.id !== 'string' || j.id.length > 20) return;
       if (j.t === 'offer') { if (typeof j.sdp !== 'string' || j.sdp.length > 30000 || !window.RTCPeerConnection) return;
-        if (!contacts()[key] || contacts()[key].blocked) return;
-        if (c) return sig(key, { t: 'busy', id: j.id });
+        if (!contacts()[key] || contacts()[key].blocked || contacts()[key].request) return;   // only people you've accepted can ring
+        if (done.has(j.id) || (c && c.id === j.id)) return; if (c) return sig(key, { t: 'busy', id: j.id });
         c = { key, id: j.id, video: !!j.v, state: 'in', offer: j }; paint('Incoming ' + (j.v ? 'video' : 'voice') + ' call'); try { navigator.vibrate && navigator.vibrate([300, 200, 300]); } catch {}
-        A.banner && A.banner({ key, name: chatName(key), text: 'Incoming ' + (j.v ? 'video' : 'voice') + ' call', ini: initials(nameOf(key)), color: '#22c55e' });
+        if (document.visibilityState === 'hidden') A.notify && A.notify({ key: 'call', title: chatName(key), text: 'Incoming ' + (j.v ? 'video' : 'voice') + ' call — tap to answer', count: 1 });
         ringT = setTimeout(() => c && c.state === 'in' && end('', false), 45000); return; }
+      if (j.t === 'end') done.add(j.id);
       if (!c || c.id !== j.id || c.key !== key) return;
       if (j.t === 'answer' && c.state === 'out' && typeof j.sdp === 'string') { c.state = 'connecting'; paint('Connecting…'); try { await c.pc.setRemoteDescription({ type: 'answer', sdp: j.sdp }); } catch { end('Couldn’t connect', true); } }
       else if (j.t === 'end') end(c.state === 'in' ? '' : 'Call ended');
       else if (j.t === 'busy') end('They’re on another call'); }
-    return { start, remote, active: () => !!c };
+    // One of my other devices answered or declined: stop ringing here, without calling it a missed call.
+    const otherDevice = id => { if (typeof id !== 'string') return; done.add(id); if (c && c.id === id && c.state === 'in') end('', false, true); };
+    return { start, remote, otherDevice, active: () => !!c };
   })();
   // ---- Connection: what Tor and each relay are doing, in plain words
   const ago = t => { const s = Math.max(1, Math.round((Date.now() - t) / 1000)); return s < 90 ? s + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : Math.round(s / 3600) + ' h'; };

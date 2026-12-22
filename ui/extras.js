@@ -80,7 +80,7 @@ window.HushX = function (A) {
     const f = el.querySelector('.hx-add'); if (f) f.onsubmit = async e => { e.preventDefault(); let v = f.u.value.trim(); if (!v) return;
       if (!/^https?:\/\//.test(v)) v = 'https://' + v; if (!host(v)) return A.toast('That isn’t a web address');
       try { await A.inv('bookmark_add', { title: host(v), url: v }); await A.reload(); redraw(); } catch (err) { A.toast(String(err)); } };
-    el.querySelectorAll('[data-rm]').forEach(x => x.onclick = async e => { e.stopPropagation(); await A.inv('bookmark_remove', { url: x.dataset.rm }); await A.reload(); redraw(); });
+    el.querySelectorAll('[data-rm]').forEach(x => x.onclick = async e => { e.stopPropagation(); await A.inv('bookmark_remove', { url: x.dataset.rm, reading: false }); await A.reload(); redraw(); });
     // Tap opens; in edit mode drag to rearrange (mouse: HTML drag; touch: pointer drag over tiles).
     const tiles = [...el.querySelectorAll('.hx-tile')];
     const order = async (from, to) => { const urls = bms.map(b => b.url), i = urls.indexOf(from), j = urls.indexOf(to); if (i < 0 || j < 0 || i === j) return;
@@ -582,7 +582,7 @@ window.HushX = function (A) {
     let kind = 'bug';
     const draw = () => { el.innerHTML = `<style>${AX_CSS}</style><div style="padding:16px 16px 24px;display:grid;grid-template-columns:minmax(0,1fr);gap:14px;max-width:560px;margin:0 auto;box-sizing:border-box;width:100%;font:15px/1.45 system-ui">
       <div class=ax-h style="padding:0;border:0"><div class=ax-av style="background:linear-gradient(135deg,#2bb3a3,#1e8f83)">!</div><div style="flex:1;min-width:0"><b>Report a problem</b><small>Goes straight to the developer · encrypted · through Tor</small></div>${o.close ? '<button class=ax-ib data-x title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>' : ''}</div>
-      <div><div style="font-weight:650;margin-bottom:8px">What’s it about?</div><div style="display:flex;flex-wrap:wrap;gap:8px">${REPORT_KINDS.map(([k, l]) => `<button data-k=${k} style="all:unset;cursor:pointer;padding:8px 14px;border-radius:999px;border:1px solid ${k === kind ? 'var(--mur,#2bb3a3)' : 'var(--line)'};background:${k === kind ? 'var(--mur,#2bb3a3)' : 'var(--card)'};color:${k === kind ? '#fff' : 'var(--ink)'};font-size:14px">${l}</button>`).join('')}</div></div>
+      <div><div style="font-weight:650;margin-bottom:8px">What’s it about?</div><div style="display:flex;flex-wrap:wrap;gap:8px">${REPORT_KINDS.map(([k, l]) => `<button data-k=${k} style="all:unset;cursor:pointer;padding:8px 14px;border-radius:999px;border:1px solid ${k === kind ? 'var(--mur-d,#17796e)' : 'var(--line)'};background:${k === kind ? 'var(--mur-d,#17796e)' : 'var(--card)'};color:${k === kind ? '#fff' : 'var(--ink)'};font-size:14px">${l}</button>`).join('')}</div></div>
       <label style="display:grid;gap:8px"><span style="font-weight:650">What happened?</span>
         <textarea id=rp-t rows=6 maxlength=3000 placeholder="What you were doing, what you expected, and what happened instead. The more detail, the faster it gets fixed." style="box-sizing:border-box;width:100%;resize:vertical;border:1px solid var(--line);border-radius:14px;padding:12px;background:var(--card);color:var(--ink);font:15px/1.45 system-ui"></textarea></label>
       <div style="display:grid;gap:10px;font-size:14px">
@@ -590,7 +590,7 @@ window.HushX = function (A) {
         <label style="display:flex;gap:10px;align-items:flex-start"><input type=checkbox id=rp-err checked style="margin-top:3px"><span>Include recent error messages<br><small style="color:var(--mute)">${errLog.length ? errLog.length + ' recorded this session' : 'none recorded this session'}</small></span></label>
         ${o.site && o.site() ? `<label style="display:flex;gap:10px;align-items:flex-start"><input type=checkbox id=rp-site style="margin-top:3px"><span>Include the site I’m on<br><small style="color:var(--mute)">${esc(o.site())} — only if the problem is on this site</small></span></label>` : ''}
       </div>
-      <button data-send style="all:unset;cursor:pointer;text-align:center;padding:13px;border-radius:14px;background:var(--mur,#2bb3a3);color:#fff;font-weight:700">Send report</button>
+      <button data-send style="all:unset;cursor:pointer;text-align:center;padding:13px;border-radius:14px;background:var(--mur-d,#17796e);color:#fff;font-weight:700">Send report</button>
       <p style="margin:0;color:var(--mute);font-size:12.5px">It arrives as a Murmur message, so the developer can reply to you right there. Nothing else about you is sent.</p></div>`;
       el.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { const t = el.querySelector('#rp-t').value; kind = b.dataset.k; draw(); el.querySelector('#rp-t').value = t; });
       el.querySelector('[data-x]')?.addEventListener('click', () => o.close());
@@ -604,7 +604,7 @@ window.HushX = function (A) {
         let ok = false; try { ok = await o.send(lines.join('\n').slice(0, 3900)); } catch (e) {}
         if (ok === 'setup') { b.textContent = 'Send report'; b.style.opacity = ''; return; }
         if (!ok) { b.textContent = 'Send report'; b.style.opacity = ''; return A.toast('Couldn’t send — check your connection and try again'); }
-        el.innerHTML = `<style>${AX_CSS}</style><div class=ax-hi style="padding:40px 20px"><div class=ax-av style="background:linear-gradient(135deg,#2bb3a3,#1e8f83)">✓</div><h3>Report sent — thank you</h3><p>It went straight to the developer. Any reply shows up in Murmur.</p>${o.close ? '<button class=hm-btn data-x style="all:unset;cursor:pointer;padding:11px 20px;border-radius:14px;background:var(--mur,#2bb3a3);color:#fff;font-weight:650">Done</button>' : ''}</div>`;
+        el.innerHTML = `<style>${AX_CSS}</style><div class=ax-hi style="padding:40px 20px"><div class=ax-av style="background:linear-gradient(135deg,#2bb3a3,#1e8f83)">✓</div><h3>Report sent — thank you</h3><p>It went straight to the developer. Any reply shows up in Murmur.</p>${o.close ? '<button class=hm-btn data-x style="all:unset;cursor:pointer;padding:11px 20px;border-radius:14px;background:var(--mur-d,#17796e);color:#fff;font-weight:650">Done</button>' : ''}</div>`;
         el.querySelector('[data-x]')?.addEventListener('click', () => o.close()); };
     };
     draw(); }
@@ -712,10 +712,13 @@ window.HushX = function (A) {
     return k || (m ? String(m).split(';')[0].split('/').pop().toUpperCase() + ' file' : e ? e.toUpperCase() + ' file' : 'File'); };
   const dlWhen = t => { const d = new Date(t), n = new Date(), tm = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); return d.toDateString() === n.toDateString() ? 'Today ' + tm : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + tm; };
   const dlActive = () => DL.items.filter(d => d.state === 'active' || d.state === 'paused');
-  const dlRow = (d, compact) => { const e = dlExt(d.name), pct = d.total ? Math.min(100, Math.round(d.bytes / d.total * 100)) : null, act = d.state === 'active' || d.state === 'paused';
-    const meta = act ? [pct != null ? pct + '%' : 'Downloading…', d.total ? dlBytes(d.bytes) + ' of ' + dlBytes(d.total) : d.bytes ? dlBytes(d.bytes) : '', d.speed > 1024 ? dlBytes(d.speed) + '/s' : '', d.speed > 1024 && d.total ? dlTime((d.total - d.bytes) / d.speed) + ' left' : '', d.state === 'paused' ? 'Paused' : ''].filter(Boolean).join(' · ')
+  const dlMeta = d => { const pct = d.total ? Math.min(100, Math.round(d.bytes / d.total * 100)) : null, act = d.state === 'active' || d.state === 'paused';
+    return act ? [pct != null ? pct + '%' : 'Downloading…', d.total ? dlBytes(d.bytes) + ' of ' + dlBytes(d.total) : d.bytes ? dlBytes(d.bytes) : '', d.speed > 1024 ? dlBytes(d.speed) + '/s' : '', d.speed > 1024 && d.total ? dlTime((d.total - d.bytes) / d.speed) + ' left' : '', d.state === 'paused' ? 'Paused' : ''].filter(Boolean).join(' · ')
       : d.state === 'done' ? [dlKind(d.name, d.mime), d.total ? dlBytes(d.total) : ''].filter(Boolean).join(' · ')
       : d.state === 'cancelled' ? 'Cancelled' : 'Failed' + (d.error ? ' · ' + d.error : '');
+  };
+  const dlRow = (d, compact) => { const e = dlExt(d.name), pct = d.total ? Math.min(100, Math.round(d.bytes / d.total * 100)) : null, act = d.state === 'active' || d.state === 'paused';
+    const meta = dlMeta(d);
     return `<div class="dl-r ${d.state}" data-k="${esc(d.key)}"><i class=dl-c style="--c:${dlColor(e)}">${esc(e.slice(0, 4))}</i><div class=dl-t><b title="${esc(d.name)}">${esc(d.name)}</b>
       ${act ? `<div class=dl-bar><span style="width:${pct == null ? 38 : pct}%" class="${pct == null ? 'ind' : ''}"></span></div>` : ''}<small>${esc(meta)}</small></div>
       <div class=dl-a>${act ? (A.dlCancel && d.id ? `<button data-a=cancel title="Cancel" aria-label="Cancel">✕</button>` : '') : d.state === 'done' ? `<button data-a=open title="${dlRisky(d.name) && !A.mobile ? 'Show in folder' : 'Open'}">${dlRisky(d.name) && !A.mobile ? 'Folder' : 'Open'}</button>${!compact && !A.mobile ? '<button data-a=show title="Show in folder">Folder</button>' : ''}` : ''}${!act && !compact ? '<button data-a=rm title="Remove from list" aria-label="Remove">✕</button>' : ''}</div></div>`; };
@@ -755,7 +758,12 @@ window.HushX = function (A) {
       b.addEventListener('pointerenter', () => { DL.hover = true; clearTimeout(DL.hideT); }); b.addEventListener('pointerleave', () => { DL.hover = false; dlDrop(); }); }
     const act = dlActive(), recent = DL.items.filter(d => Date.now() - (d.t1 || d.t0) < 9000 || d.state === 'active' || d.state === 'paused').sort((a, b) => (dlActive().includes(b) ? 1 : 0) - (dlActive().includes(a) ? 1 : 0)).slice(0, 3);
     const show = recent.length && !DL.dismissed && !(o.suppress && o.suppress());
-    if (!show) { b.classList.remove('on'); return; }
+    if (!show) { b.classList.remove('on'); o.over && o.over(null); return; }
+    // A web page is in front: show it over the page instead (this box would be hidden behind it).
+    if (o.over) { const d = recent[0], on = dlActive().includes(d), more = act.length > 1 ? ' · ' + act.length + ' files' : '';
+      if (o.over({ title: d.name, text: (on ? '' : d.state === 'done' ? 'Downloaded · ' : '') + dlMeta(d) + more, progress: on ? (d.total ? Math.round(d.bytes / d.total * 100) : -1) : undefined,
+        action: d.state === 'done' ? (dlRisky(d.name) && !A.mobile ? 'Show' : 'Open') : 'See all', onAction: () => d.state === 'done' ? dlAct(d.key, 'open') : o.onAll && o.onAll(), onTap: () => o.onAll && o.onAll(),
+        onClose: () => { DL.dismissed = true; }, ms: on ? 0 : 6000 })) { b.classList.remove('on'); return; } }
     const pos = o.pos || {}; b.style.top = pos.top || '12px'; if (pos.right != null) { b.style.right = pos.right; b.style.left = 'auto'; } else { b.style.left = '50%'; b.style.marginLeft = 'calc(min(380px,calc(100vw - 20px)) / -2)'; }
     b.innerHTML = `<div class=dl-h><b>${act.length ? 'Downloading' + (act.length > 1 ? ' ' + act.length + ' files' : '') : 'Download complete'}</b><span style="flex:1"></span><button data-all>See all</button><button data-x aria-label="Dismiss">✕</button></div>${recent.map(d => dlRow(d, true)).join('')}`;
     b.classList.add('on');
@@ -839,7 +847,7 @@ window.HushX = function (A) {
   const kvMeta = () => { try { return JSON.parse(localStorage.getItem('hush.sync.kv') || '{}'); } catch { return {}; } };
   const kvSave = m => { try { localStorage.setItem('hush.sync.kv', JSON.stringify(m)); } catch {} };
   const hash = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return String(h); };
-  const kvGet = k => k.startsWith('ui.') ? ((A.state().settings || {}).ui || {})[k.slice(3)] ?? (k === 'ui.search' ? (A.state().settings || {}).search : undefined) : localStorage.getItem(k);
+  const kvGet = k => k === 'ui.search' ? (A.state().settings || {}).search : k.startsWith('ui.') ? ((A.state().settings || {}).ui || {})[k.slice(3)] ?? undefined : localStorage.getItem(k);
   function kvTick() {
     const meta = kvMeta(); let dirty = false;
     for (const k of [...KV_LS, ...KV_UI.map(x => 'ui.' + x)]) {
@@ -854,7 +862,7 @@ window.HushX = function (A) {
     const k = String(j.k || ''), v = j.v, at = +j.at || 0;
     if (!(KV_LS.includes(k) || (k.startsWith('ui.') && KV_UI.includes(k.slice(3)))) || typeof v !== 'string' || v.length > 40000 || at > Date.now() + 300000) return;
     const meta = kvMeta(), cur = meta[k] || [null, 0]; if (at <= cur[1] || cur[0] === hash(v)) return;
-    try { if (k.startsWith('ui.')) { await A.inv('set_setting', { key: k, value: v }); await A.reload(); } else localStorage.setItem(k, v); } catch { return; }
+    try { if (k.startsWith('ui.')) { await A.inv('set_setting', { key: k === 'ui.search' ? 'search' : k, value: v }); await A.reload(); } else localStorage.setItem(k, v); } catch { return; }
     meta[k] = [hash(v), at]; kvSave(meta);
   }
   // Tabs open on your other devices (kept so you can pick up where you left off)
@@ -890,6 +898,27 @@ window.HushX = function (A) {
   }
   if (!A.alert) A.alert = (t, x) => A.toast(t + ': ' + x);
   if (window.HUSH_SCORES) setTimeout(() => { try { HUSH_SCORES.watch(A); } catch (e) {} }, 6000);
-  return { dl: { items: DL.items, event: dlEvent, list: dlList, drop: o => { DL.o = o; }, active: () => dlActive().length, get all() { return DL.items; } }, fav, favSet, favStyle, syncInit, syncSendTab, syncInbox, otherDevices, syncTabsSource, siteHit, privacyReport, ai, aiName, aiRename, assistant, reportForm, devId: () => DEV_ID, errLog: () => errLog.slice(), settingsSearch, tour, TOR_INFO, mediaPrompt, LEAVE, SEC, bump, report, tabNote, home, boost, archiveSweep, archivePanel, markup, host, esc, gesture, gesturePanel, ACTIONS, applyLook, lookPicker, LOOKS,
+
+  // ---------------- The grouped menu (phone: Menu · PC: ⋯). One look, one icon set, everything Hush can do in one place. ----------------
+  const MI = { back: 'M15 5l-7 7 7 7', fwd: 'M9 5l7 7-7 7', find: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4', reader: 'M4 5h7v14H4zM13 5h7v14h-7z', qr: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2M20 14v6h-6', later: 'M7 4h10v16l-5-4-5 4z', pdf: 'M7 3h7l5 5v13H7zM14 3v5h5', pip: 'M3 5h18v14H3zM12 12h7v5h-7z',
+    listen: 'M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11', boost: 'M4 8h10M18 8h2M4 16h2M10 16h10M16 6v4M8 14v4', shot: 'M4 8h3l2-3h6l2 3h3v11H4zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z', page: 'M6 3h12v18H6zM9 8h6M9 12h6M9 16h4', star: 'M12 3.5l2.6 5.3 5.9.9-4.25 4.1 1 5.85L12 16.9l-5.25 2.75 1-5.85L3.5 9.7l5.9-.9z',
+    msg: 'M4 5h16v11H9l-5 4z', echo: 'M5 12a7 7 0 0 1 14 0M8.5 12a3.5 3.5 0 0 1 7 0M12 12v7', ai: 'M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z', split: 'M3 5h18v14H3zM12 5v14', dock: 'M3 5h18v14H3zM15 5v14', hand: 'M6 4h12v16H6zM9 16l3 3 3-3M12 11v8', tor: 'M12 3c-4 5-6 7-6 11a6 6 0 0 0 12 0c0-4-2-6-6-11zM12 9v11', priv: 'M3 12h18M6 12l2-6h8l2 6M7.5 14a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM16.5 14a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
+    shield: 'M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z', check: 'M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6zM9 12l2 2 4-4', focus: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', vault: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3', brain: 'M9 4a3 3 0 0 0-3 3 3 3 0 0 0-1 5.5A3.5 3.5 0 0 0 9 19V4zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 1 5.5A3.5 3.5 0 0 1 15 19V4z',
+    hist: 'M12 4a8 8 0 1 1-7.4 5M4 4v5h5M12 8v4l3 2', dl: 'M12 4v10M8 10l4 4 4-4M5 19h14', arch: 'M4 5h16v4H4zM6 9v10h12V9M10 13h4', dev: 'M3 5h12v9H3zM17 9h4v10h-4zM6 18h6', game: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM4.5 9.5c5 1 10 1 15 0M4.5 14.5c5-1 10-1 15 0M12 4v16', watch: 'M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z', ws: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+    cmd: 'M5 7l5 5-5 5M12 17h7', guide: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM9.7 9.5a2.4 2.4 0 1 1 3.4 2.2c-.8.4-1.1.9-1.1 1.8M12 16.5v.1', report: 'M12 4l9 16H3zM12 10v4M12 17v.1', set: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', about: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 11v5M12 8v.1', keys: 'M3 7h18v10H3zM7 11h.1M11 11h.1M15 11h.1M8 14h8', ext: 'M9 4h4v3h4v4h3v4h-3v4H5v-4H3v-4h2V7h4z', block: 'M6 6l12 12M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z', imp: 'M12 4v10M8 10l4 4 4-4M4 15v5h16v-5', id: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7' };
+  /** groups: [title, [[icon, label, note, run, {id, dis, on, n}], …]]. Empty groups are skipped. */
+  function menu(el, groups) {
+    el.innerHTML = groups.filter(g => g && g[1].some(Boolean)).map(([t, l], gi) => `${t ? `<h3>${esc(t)}</h3>` : ''}<div class=mg>${l.map((x, i) => !x ? '' : `<button data-m="${gi}.${i}" ${x[4] && x[4].id ? `id="${x[4].id}"` : ''} class="${x[4] && x[4].on ? 'on' : ''}" ${x[4] && x[4].on != null ? `aria-pressed="${!!x[4].on}"` : ''} ${x[4] && x[4].dis ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${MI[x[0]] || MI.page}"/></svg><span>${esc(x[1])}${x[2] ? `<small>${esc(x[2])}</small>` : ''}</span>${x[4] && x[4].n ? `<em>${x[4].n > 99 ? '99+' : x[4].n}</em>` : ''}</button>`).join('')}</div>`).join('');
+    const G = groups.filter(g => g && g[1].some(Boolean));
+    el.querySelectorAll('[data-m]').forEach(b => { const [g, i] = b.dataset.m.split('.'); b.onclick = () => G[g][1][i][3](); });
+  }
+  // Screen readers: a bare switch or field takes its name from the row it sits in. On the phone the whole row is tappable.
+  function a11y(root) {
+    const nameOf = e => { const r = e.closest('.item,.row,.hx-item'), d = r && [...r.children].find(c => !c.contains(e)); return d ? (d.firstChild && d.firstChild.nodeType === 3 ? d.firstChild.textContent : (d.querySelector('b') || d).textContent).trim().slice(0, 80) : ''; };
+    root.querySelectorAll('.sw').forEach(b => { b.setAttribute('role', 'switch'); b.setAttribute('aria-checked', String(b.classList.contains('on'))); if (!b.getAttribute('aria-label')) { const n = nameOf(b); if (n) b.setAttribute('aria-label', n); }
+      const r = b.closest('.item'); if (A.mobile && r && !r.dataset.tap) { r.dataset.tap = 1; r.addEventListener('click', e => { if (!e.target.closest('button,a,input,select,textarea,label')) b.click(); }); } });
+    root.querySelectorAll('select,textarea,input:not([type=hidden])').forEach(e => { if (e.getAttribute('aria-label') || e.placeholder || e.title || e.closest('label')) return; const n = nameOf(e); if (n) e.setAttribute('aria-label', n); });
+  }
+  return { menu, a11y, dl: { items: DL.items, event: dlEvent, list: dlList, drop: o => { DL.o = o; }, active: () => dlActive().length, get all() { return DL.items; } }, fav, favSet, favStyle, syncInit, syncSendTab, syncInbox, otherDevices, syncTabsSource, siteHit, privacyReport, ai, aiName, aiRename, assistant, reportForm, devId: () => DEV_ID, errLog: () => errLog.slice(), settingsSearch, tour, TOR_INFO, mediaPrompt, LEAVE, SEC, bump, report, tabNote, home, boost, archiveSweep, archivePanel, markup, host, esc, gesture, gesturePanel, ACTIONS, applyLook, lookPicker, LOOKS,
     destructSweep, destructLabel, DESTRUCT, watchAdd, watchSweep, watchPanel, watchCount, syncLink, LS };
 };

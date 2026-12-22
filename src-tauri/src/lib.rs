@@ -89,7 +89,9 @@ pub struct PagePrefs { pub dark: bool, pub site_dark: std::collections::BTreeMap
     /// Page tools: link cleaner, video controls, mouse gestures (desktop).
     pub clean: bool, pub video: bool, pub gestures: bool, pub wheel: Vec<String>, pub quality: String,
     /// Security level: "standard" | "safer" (no JS on http, no WebAssembly) | "safest" (no JS except allowed sites).
-    pub sec: String, pub js_allow: Vec<String> }
+    pub sec: String, pub js_allow: Vec<String>,
+    /// Sites that must only ever be opened through Tor.
+    pub tor_sites: Vec<String> }
 pub static PAGE_PREFS: LazyLock<parking_lot::RwLock<PagePrefs>> = LazyLock::new(Default::default);
 fn refresh_page_prefs(s: &store::Store) {
     let mut p = PAGE_PREFS.write();
@@ -105,6 +107,7 @@ fn refresh_page_prefs(s: &store::Store) {
     p.fp_off = s.settings.ui.get("fp_off").map(|v| v.split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
     p.sec = s.settings.ui.get("sec_level").filter(|v| matches!(v.as_str(), "safer" | "safest")).cloned().unwrap_or_else(|| "standard".into());
     p.js_allow = s.settings.ui.get("js_allow").map(|v| v.split(',').map(|x| x.trim().trim_start_matches("www.").to_lowercase()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+    p.tor_sites = s.settings.ui.get("tor_sites").map(|v| v.split(',').map(|x| x.trim().trim_start_matches("www.").to_lowercase()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
     let until = s.settings.ui.get("focus_until").and_then(|v| v.parse().ok()).unwrap_or(0);
     let sites = s.settings.ui.get("focus_sites").map(|v| v.split(',').map(|x| x.trim().trim_start_matches("www.").to_lowercase()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
     *FOCUS.write() = (until, sites);
@@ -164,6 +167,13 @@ pub fn js_allowed(url: &str) -> bool {
 }
 /// Focus mode: (until unix-seconds, sites). Document loads on those sites are replaced by a "focus" page.
 pub static FOCUS: LazyLock<parking_lot::RwLock<(u64, Vec<String>)>> = LazyLock::new(Default::default);
+/// Is this page on the "Always open through Tor" list?
+pub fn tor_site(url: &str) -> bool { host_listed(url, &PAGE_PREFS.read().tor_sites) }
+pub fn host_listed(url: &str, list: &[String]) -> bool {
+    if list.is_empty() { return false; }
+    let Some(h) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_ascii_lowercase())) else { return false };
+    list.iter().any(|s| h == *s || h.strip_suffix(s.as_str()).map(|p| p.ends_with('.')).unwrap_or(false))
+}
 pub fn focus_blocks(url: &str) -> bool {
     let f = FOCUS.read();
     if f.0 <= now_secs() || f.1.is_empty() { return false; }
@@ -451,15 +461,16 @@ async fn bookmark_add(app: AppHandle, title: String, url: String, folder: Option
     let st = app.state::<AppState>();
     let mut s = st.store.lock();
     let folder = folder.unwrap_or_default().chars().take(30).collect::<String>();
-    if let Some(b) = s.bookmarks.iter_mut().find(|b| b.url == url) { b.folder = folder; } else { s.bookmarks.push(store::Bookmark { title, url, folder }); }
+    store::add_bookmark(&mut s.bookmarks, title, url, folder);
     store::save(&app, &s);
     Ok(())
 }
 #[tauri::command]
-async fn bookmark_remove(app: AppHandle, url: String) {
+async fn bookmark_remove(app: AppHandle, url: String, reading: Option<bool>) {
     let st = app.state::<AppState>();
     let mut s = st.store.lock();
-    s.bookmarks.retain(|b| b.url != url);
+    // The reading list and bookmarks are separate: finishing an article doesn't delete the bookmark (None = both).
+    s.bookmarks.retain(|b| b.url != url || reading.is_some_and(|r| r != (b.folder == "reading")));
     store::save(&app, &s);
 }
 #[tauri::command]
@@ -767,7 +778,7 @@ pub fn run() {
             desktop::screenshot, desktop::save_png, desktop::attention, boost_set, remove_custom_filter, bookmarks_reorder,
             extensions::extension_list, extensions::extension_install, extensions::extension_remove,
             desktop::arc_import, desktop::set_split_more, desktop::set_split_mode, desktop::set_split_ratio, desktop::split_swap, desktop::page_text, desktop::page_query, desktop::open_tab, desktop::switch_tab, desktop::close_tab, desktop::navigate, desktop::nav,
-            desktop::clear_data, desktop::start_picker, desktop::set_layout, desktop::show_content,
+            desktop::clear_data, desktop::start_picker, desktop::set_layout, desktop::set_pop, desktop::show_content,
             desktop::download_open, desktop::download_reveal, desktop::download_read, desktop::float_tab, desktop::float_close, tor::tor_start, tor::tor_new_identity, tor::tor_state, watch_check, msgnet::msg_ws_open, msgnet::site_icon, msgnet::public_feed, msgnet::scores_get, msgnet::news_get, msgnet::groq_chat, msgnet::msg_ws_send, msgnet::msg_ws_close, msgnet::blob_put, msgnet::blob_put_b64, msgnet::blob_get, msgnet::secret_set, msgnet::secret_get, msgnet::secret_del])
         .setup(desktop::setup);
     #[cfg(mobile)] let b = b
@@ -791,7 +802,7 @@ mod security_tests {
     #[test] fn only_the_chrome_ui_can_call_hush_on_desktop() {
         // Web pages live in tab webviews; if a capability ever matched them, a website could call Hush commands.
         let c = cap("default");
-        assert_eq!(c["webviews"], json!(["chrome", "rail"]));   // both are Hush's own local pages
+        assert_eq!(c["webviews"], json!(["chrome", "rail", "pop"]));   // both are Hush's own local pages
         assert!(c.get("windows").is_none(), "a window-wide capability would include every tab");
         assert!(c.get("remote").is_none(), "remote URLs must never get IPC");
     }
@@ -846,6 +857,21 @@ mod security_tests {
         assert!(!t.contains("var s") && !t.contains("a{}") && !t.contains("<"));
     }
         #[test]
+    fn tor_list_matches_the_site_and_its_subdomains_only() {
+        let l = vec!["example.org".to_string()];
+        assert!(host_listed("https://example.org/a", &l) && host_listed("https://www.example.org/", &l) && host_listed("https://m.example.org/", &l));
+        assert!(!host_listed("https://notexample.org/", &l) && !host_listed("https://example.org.evil.com/", &l) && !host_listed("nonsense", &l));
+    }
+    #[test]
+    fn read_later_keeps_the_bookmark() {
+        let mut b = vec![];
+        store::add_bookmark(&mut b, "Page".into(), "https://a.com/".into(), "Work".into());
+        store::add_bookmark(&mut b, "Page".into(), "https://a.com/".into(), "reading".into());
+        assert_eq!(b.len(), 2);
+        store::add_bookmark(&mut b, "Page".into(), "https://a.com/".into(), "".into());   // starring again keeps its folder
+        assert_eq!(b.len(), 2); assert_eq!(b[0].folder, "Work");
+    }
+    #[test]
     fn updater_only_accepts_hush_release_files() {
         assert!(update_url_ok("https://github.com/wmitch3ll/hush/releases/download/build-137/Hush-setup.exe"));
         assert!(!update_url_ok("https://github.com/evil/hush/releases/download/build-1/Hush-setup.exe"));

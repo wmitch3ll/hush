@@ -1,13 +1,13 @@
 /* Hush apps — "quiet rooms": Murmur, Echo and the AI assistant share one calm house, each with its own light.
    Murmur: lamp-glow teal. Echo: dusk coral. Assistant: violet→cyan. Loaded after each app's own styles and
    scoped to the app roots (.hm-mur / .hm-echo / .ax) with higher specificity, so app logic is untouched. */
-:root{--mur:#2bb3a3;--mur-2:#1e8f83;--echo:#f2765d;--echo-2:#d9573e;--aiv:#6d5efc;--aic:#22b8cf;--room-r:16px}
+:root{--mur-d:#17796e;--echo-d:#bf4630;--mur:#2bb3a3;--mur-2:#1e8f83;--echo:#f2765d;--echo-2:#d9573e;--aiv:#6d5efc;--aic:#22b8cf;--room-r:16px}
 :root[data-theme=dark],:root[data-theme=black]{--mur:#3fc9b8;--echo:#ff8a70}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){--mur:#3fc9b8;--echo:#ff8a70}}
 
 /* ---------- Shared room shell ---------- */
-.hm.hm-mur,.hm.hm-echo{--room:var(--mur);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-.hm.hm-echo{--room:var(--echo)}
+.hm.hm-mur,.hm.hm-echo{--room:var(--mur);--room-d:var(--mur-d);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.hm.hm-echo{--room:var(--echo);--room-d:var(--echo-d)}
 /* The one bold moment: each room's header carries a soft glow in its own color. */
 .hm.hm-mur .hm-h,.hm.hm-echo .hm-h{position:relative;padding:16px 16px 14px;border-bottom:1px solid var(--line);
   background:radial-gradient(120% 140% at 0% 0%,color-mix(in srgb,var(--room) 22%,transparent) 0%,transparent 60%),var(--bg)}
@@ -30,7 +30,7 @@
 .hm.hm-mur .hm-folders,.hm.hm-echo .ec-seg{flex-wrap:nowrap!important;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 .hm.hm-mur .hm-folders::-webkit-scrollbar,.hm.hm-echo .ec-seg::-webkit-scrollbar{display:none}
 .hm.hm-mur .hm-folders button,.hm.hm-echo .ec-seg button{white-space:nowrap;flex:none;border-radius:999px;padding:7px 14px;font-size:13.5px}
-.hm.hm-mur .hm-folders button.on,.hm.hm-echo .ec-seg button.on{background:var(--room)!important;color:#fff!important;border-color:var(--room)!important}
+.hm.hm-mur .hm-folders button.on,.hm.hm-echo .ec-seg button.on{background:var(--room-d)!important;color:#fff!important;border-color:var(--room-d)!important}
 
 /* Chat rows */
 .hm.hm-mur .hm-row{padding:11px 16px;border-radius:0;transition:background .12s}
@@ -38,19 +38,19 @@
 .hm.hm-mur .hm-av,.hm.hm-echo .hm-av{box-shadow:inset 0 0 0 1px #ffffff22}
 
 /* Primary actions take the room's color. */
-.hm.hm-mur .hm-btn,.hm.hm-echo .hm-btn:not(.ghost){background:var(--room);color:#fff;border-radius:14px;padding:11px 18px;font-weight:650}
+.hm.hm-mur .hm-btn,.hm.hm-echo .hm-btn:not(.ghost){background:var(--room-d);color:#fff;border-radius:14px;padding:11px 18px;font-weight:650}
 .hm.hm-mur .hm-btn.ghost,.hm.hm-echo .hm-btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
-.hm.hm-mur .hm-fab,.hm.hm-echo .ec-fab{background:var(--room);color:#fff;border-radius:20px;width:58px;height:58px;
+.hm.hm-mur .hm-fab,.hm.hm-echo .ec-fab{background:var(--room-d);color:#fff;border-radius:20px;width:58px;height:58px;
   box-shadow:0 10px 28px color-mix(in srgb,var(--room) 45%,transparent)}
 .hm.hm-mur .hm-fab:active,.hm.hm-echo .ec-fab:active{transform:scale(.94)}
 
 /* Composer */
 .hm.hm-mur .hm-c{padding:10px 12px;gap:8px;background:var(--bg)}
 .hm.hm-mur .hm-c textarea{border-radius:22px!important;padding:10px 14px!important;font-size:15px!important}
-.hm.hm-mur .hm-send{background:var(--room);color:#fff}
+.hm.hm-mur .hm-send{background:var(--room-d);color:#fff}
 
 /* Message bubbles: mine in the room color, theirs on card. */
-.hm.hm-mur .hm-m.me{background:var(--room);color:#fff}
+.hm.hm-mur .hm-m.me{background:var(--room-d);color:#fff}
 
 /* Empty states: a next step, not a mood. */
 .hm.hm-mur .hm-empty,.hm.hm-echo .hm-empty{padding:44px 28px;line-height:1.5;font-size:14.5px}
@@ -70,3 +70,8 @@
 .hm.hm-echo .hm-body:has(.hm-empty) > .sk-row{display:none}
 
 @media (prefers-reduced-motion:reduce){.hm.hm-mur .hm-row{transition:none}}
+
+/* The status pill never runs under the header's buttons (calls, menu). */
+.hm.hm-mur .hm-h .hm-st,.hm.hm-echo .hm-h .hm-st{max-width:100%;box-sizing:border-box;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;width:auto}
+.hm.hm-mur .hm-h h2,.hm.hm-echo .hm-h h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@container (max-width:460px){.hm.hm-mur .hm-h{gap:6px}}

@@ -40,7 +40,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 /// Put the tab-bar view on top of every page view (each webview is its own native child window on Windows).
 pub fn raise_rail(app: &AppHandle) {
     #[cfg(windows)]
-    if let Some(r) = app.get_webview("rail") { crate::intercept_win::raise(&r); }
+    { if let Some(r) = app.get_webview("rail") { crate::intercept_win::raise(&r); }
+      if let Some(p) = app.get_webview("pop") { crate::intercept_win::raise(&p); } }
     #[cfg(not(windows))]
     let _ = app;
 }
@@ -60,6 +61,26 @@ pub async fn set_rail(app: AppHandle, x: f64, y: f64, w: f64, h: f64, visible: b
         raise_rail(&app);
         *last = (w, h, visible);
     }
+}
+/// Pop-ups over the page (short notices, download progress, new messages). Web pages are native views drawn ABOVE the chrome UI,
+/// so anything the chrome draws over the page area would be hidden behind the page. Like the tab bar, this is its own small view,
+/// raised on top. Created the first time it's needed. Position and size in logical px.
+#[tauri::command]
+pub async fn set_pop(app: AppHandle, x: f64, y: f64, w: f64, h: f64, visible: bool) -> Result<(), String> {
+    let ok = |v: f64| v.is_finite() && v.abs() < 20000.0;
+    if !(ok(x) && ok(y) && ok(w) && ok(h)) { return Err("bad size".into()); }
+    let (pos, size) = (LogicalPosition::new(x, y), LogicalSize::new(w.max(1.0), h.max(1.0)));
+    if let Some(p) = app.get_webview("pop") {
+        if !visible { let _ = p.hide(); return Ok(()); }
+        let _ = p.set_position(pos); let _ = p.set_size(size); let _ = p.show();
+    } else {
+        if !visible { return Ok(()); }
+        let win = app.get_window("main").ok_or("no window")?;
+        win.add_child(WebviewBuilder::new("pop", WebviewUrl::App("pop.html".into())).browser_extensions_enabled(true)
+            .additional_browser_args(WV2_ARGS).disable_drag_drop_handler(), pos, size).map_err(|e| e.to_string())?;
+    }
+    raise_rail(&app);
+    Ok(())
 }
 /// Screenshot of the active tab (whole page or just what's visible) -> `screenshot {data}` event to the chrome UI.
 #[tauri::command]
@@ -471,7 +492,7 @@ fn on_download(app: &AppHandle, tab: &str, ev: DownloadEvent<'_>) -> bool {
     }
 }
 /// Arc importer: reads Arc's sidebar file (Windows) and returns its pinned tabs / folders as {title, url, space}.
-/// Arc stops working on December 22, 2026, so this helps people move their setup to Hush.
+/// Arc was discontinued in December 2026; this helps people move their setup to Hush.
 #[tauri::command]
 pub fn arc_import() -> Result<Vec<serde_json::Value>, String> {
     let mut files = vec![];
@@ -557,7 +578,12 @@ fn handle_pick(app: &AppHandle, tab: &str, u: &url::Url) {
 pub async fn open_tab(app: AppHandle, input: String, private: Option<bool>, tor: Option<bool>, space: Option<String>) -> Result<String, String> {
     if tor.unwrap_or(false) { return make_tab_tor(&app, input, false); }
     // Spaces with their own sign-ins: the tab gets that Space's own profile folder (cookies, storage, logins).
-    let sp: String = space.unwrap_or_default().to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect();
+    let raw = space.unwrap_or_default().to_lowercase();
+    let mut sp: String = raw.chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect();
+    // A name with no Latin letters (e.g. "仕事") still gets its own profile, named by its bytes.
+    if sp.is_empty() && !raw.trim().is_empty() { sp = raw.bytes().take(12).map(|b| format!("{b:02x}")).collect::<String>(); sp.insert(0, 'u'); }
+    static OPENING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one_at_a_time = OPENING.lock();   // two tabs opening together must not swap profiles
     *SPACE.lock() = sp;
     let r = make_tab(&app, input, private.unwrap_or(false), false);
     SPACE.lock().clear();
@@ -572,10 +598,11 @@ fn peek_rect(win: &Window) -> (f64, f64, f64, f64) {
     (x + mx, y + my, (w - 2.0 * mx).max(1.0), (h - 2.0 * my).max(1.0))
 }
 #[tauri::command]
-pub async fn peek_open(app: AppHandle, url: String) -> Result<String, String> {
+pub async fn peek_open(app: AppHandle, url: String, private: Option<bool>, tor: Option<bool>) -> Result<String, String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) { return Err("only web links can be peeked".into()); }
     peek_close(app.clone()).await;
-    let l = make_tab(&app, url, false, true)?;
+    // A preview opened from a private or Tor tab stays private / inside Tor.
+    let l = if tor.unwrap_or(false) { make_tab_tor(&app, url, true)? } else { make_tab(&app, url, private.unwrap_or(false), true)? };
     *app.state::<AppState>().peek.lock() = Some(l.clone());
     Ok(l)
 }
@@ -618,6 +645,7 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
     // The page this tab is on, so a jump to another site can be checked against the popup-ad lists (EasyList $popup).
     let cur_page = std::sync::Arc::new(parking_lot::Mutex::new(String::new()));
     let upgrade_reset = last_upgrade.clone();
+    let is_tor = tor.is_some();
     let keep_icons = !private && tor.is_none();   // private and Tor tabs never leave a trace of the sites they visit
 
     let builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
@@ -670,6 +698,11 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
                 false
             }
             "https" => {
+                // "Always open through Tor": stop BEFORE anything is requested, so the site never sees the real address.
+                if !is_tor && crate::tor_site(u.as_str()) {
+                    let _ = app_nav.emit_to("chrome", "tor-needed", serde_json::json!({ "tab": lbl_nav, "url": u.as_str() }));
+                    return false;
+                }
                 if crate::focus_blocks(u.as_str()) {
                     let _ = app_nav.emit_to("chrome", "focus-blocked", serde_json::json!({ "tab": lbl_nav, "url": u.as_str() }));
                     return false;

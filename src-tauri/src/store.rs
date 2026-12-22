@@ -60,7 +60,7 @@ pub fn load_history(app: &AppHandle) -> Vec<Hist> {
     fs::read_to_string(dir(app).join("history.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 pub fn save_history(app: &AppHandle, h: &[Hist]) {
-    if h.is_empty() { write_history(app, h); return; }   // clearing is immediate
+    if h.is_empty() { HIST_DIRTY.store(false, SeqCst); let _w = WRITING.lock(); write_history(app, h); return; }   // clearing is immediate
     HIST_DIRTY.store(true, SeqCst); schedule(app);
 }
 fn write_history(app: &AppHandle, h: &[Hist]) {
@@ -69,19 +69,33 @@ fn write_history(app: &AppHandle, h: &[Hist]) {
     if let Ok(j) = serde_json::to_string(h) { let tmp = dir(app).join("history.json.tmp"); if fs::write(&tmp, j).is_ok() { let _ = fs::rename(tmp, p); } }
 }
 
+/// Save a page. Bookmarks and the reading list are separate, so a page can be in both; saving it again never moves it.
+pub fn add_bookmark(list: &mut Vec<Bookmark>, title: String, url: String, folder: String) {
+    let reading = folder == "reading";
+    match list.iter_mut().find(|b| b.url == url && (b.folder == "reading") == reading) {
+        Some(b) => { if !folder.is_empty() { b.folder = folder; } if !title.trim().is_empty() { b.title = title; } }
+        None => list.push(Bookmark { title, url, folder }),
+    }
+}
 pub fn dir(app: &AppHandle) -> PathBuf {
     let d = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("hush"));
     let _ = fs::create_dir_all(&d);
     d
 }
 pub fn load(app: &AppHandle) -> Store {
-    fs::read_to_string(dir(app).join("store.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    let d = dir(app); let (main, backup) = (d.join("store.json"), d.join("store.backup.json"));
+    let read = |p: &PathBuf| fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<Store>(&s).ok());
+    if let Some(s) = read(&main) { let _ = fs::copy(&main, &backup); return s; }
+    // Damaged file (power cut, full disk): keep it aside and use the copy from the last good start instead of losing everything.
+    if main.exists() { let _ = fs::rename(&main, d.join("store.damaged.json")); }
+    read(&backup).unwrap_or_default()
 }
 // Saving used to rewrite the whole (pretty-printed) file on the spot, under a lock, for every blocked-request batch and every page visit.
 // Now a save just marks the data as changed; one background write a moment later covers everything that changed in between.
 static STORE_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HIST_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static FLUSH_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WRITING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 use std::sync::atomic::Ordering::SeqCst;
 fn schedule(app: &AppHandle) {
     if FLUSH_PENDING.swap(true, SeqCst) { return; }
@@ -95,6 +109,9 @@ fn schedule(app: &AppHandle) {
 }
 /// Write anything waiting. Called by the timer above and when the app exits.
 pub fn flush_all(app: &AppHandle) {
+    // One writer at a time, and the copy is taken inside the lock: an older copy can never land on top of a newer one
+    // (that could have brought cleared history back).
+    let _w = WRITING.lock();
     let st = app.state::<crate::AppState>();
     if STORE_DIRTY.swap(false, SeqCst) {
         let snapshot = st.store.lock().clone();

@@ -39,7 +39,9 @@ body{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;font-f
 /* Floating surfaces get a frosted-glass finish where the system supports it. */
 @supports (backdrop-filter:blur(1px)){
   .sheet,#panel,.hm-menu,.toast,#toast,#dock,#pal,.res{backdrop-filter:blur(24px) saturate(1.5);-webkit-backdrop-filter:blur(24px) saturate(1.5)}
-  .toast,#toast{background:color-mix(in srgb,var(--card) 82%,transparent)}}
+  .toast{background:color-mix(in srgb,var(--card) 82%,transparent)}}
+/* Notices keep their own fixed dark pill + white text on every theme. */
+#toast{background:#1d1d22!important;color:#fff!important;border:1px solid #ffffff2e}
 .toast,#toast{border-radius:999px;box-shadow:var(--shadow-2)}
 /* Controls: tactile press, no hard outlines, accent focus ring for keyboards. */
 button:active:not(:disabled){transform:scale(.97)}
@@ -53,3 +55,22 @@ input[type=checkbox]{transition:background-color var(--t) var(--ease-out),box-sh
 /* Images and avatars: no jagged corners. */
 img{image-rendering:auto}
 @media (prefers-reduced-motion:reduce){button:active:not(:disabled){transform:none}}
+
+/* Switches: the knob is small, the tap area isn't. */
+.sw{position:relative}.sw::before{content:"";position:absolute;inset:-11px -10px}
+/* Vault, Game day, Memory and the privacy check use short class names (.row, .card) that the app's own lists also use. */
+.br .row,.vx .row,.gd .row,.pa .row{background:none;border:0;border-radius:0;box-shadow:none;padding:0;margin:0;min-height:0;font-size:inherit}
+.br .card,.vx .card,.gd .card,.pa .card{min-height:0;justify-content:start;touch-action:auto}
+.vx .card{padding-bottom:16px}
+.br h3,.vx h3,.gd h3,.pa h3{font-size:22px!important;font-weight:700!important;letter-spacing:-.02em!important;margin:0!important;text-transform:none;color:var(--ink)}
+.br button.p,.vx button.p,.gd button.p,.pa button.p{text-align:center;justify-content:center}
+.br .card>button.p{justify-self:start}
+/* Grouped menu (phone menu and the PC's ⋯). */
+.mg{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.mg button{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:11px;min-height:52px;padding:9px 12px;border-radius:14px;background:var(--card);border:1px solid var(--line);color:var(--ink);font:600 14px/1.25 var(--font);min-width:0;position:relative}
+.mg button svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;opacity:.85}
+.mg button span{min-width:0;display:grid}.mg button small{font-weight:450;font-size:11.5px;color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mg button:hover:not(:disabled){border-color:color-mix(in srgb,var(--ink) 25%,var(--line))}.mg button:disabled{opacity:.4;cursor:default}
+.mg button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}.mg button.on small{color:inherit;opacity:.75}
+.mg button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.mg em{margin-left:auto;font:700 11px/1 var(--font);font-style:normal;background:#ef4444;color:#fff;border-radius:99px;padding:4px 7px}

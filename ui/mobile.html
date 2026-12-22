@@ -4,13 +4,13 @@
 <title>Hush</title>
 <style>
 /* Grayscale tokens — same names as ui/index.html. Light / dark (system) / forced via [data-theme]. Private tab: body.priv */
-:root{--bg:#f2f2f2;--ink:#111;--mute:#8c8c8c;--card:#fff;--line:#e0e0e0;--acc:#111;--glow:#00000014;color-scheme:light}
-@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e0e0e;--ink:#eee;--mute:#808080;--card:#1a1a1a;--line:#2a2a2a;--acc:#eee;--glow:#ffffff14;color-scheme:dark}}
-:root[data-theme="dark"]{--bg:#0e0e0e;--ink:#eee;--mute:#808080;--card:#1a1a1a;--line:#2a2a2a;--acc:#eee;--glow:#ffffff14;color-scheme:dark}
+:root{--bg:#f2f2f2;--ink:#111;--mute:#6a6a6a;--card:#fff;--line:#e0e0e0;--acc:#111;--glow:#00000014;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e0e0e;--ink:#eee;--mute:#9a9a9a;--card:#1a1a1a;--line:#2a2a2a;--acc:#eee;--glow:#ffffff14;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e0e0e;--ink:#eee;--mute:#9a9a9a;--card:#1a1a1a;--line:#2a2a2a;--acc:#eee;--glow:#ffffff14;color-scheme:dark}
 
 .card.over{outline:3px solid var(--acc);outline-offset:2px}
 body.tor #pill{border-color:#8b5cf6;box-shadow:0 0 0 3px #8b5cf633}body.tor #tabs-btn{color:#8b5cf6}
-body.priv{--bg:#050505;--ink:#e6e6e6;--mute:#777;--card:#161616;--line:#2b2b2b;--acc:#ddd;--glow:#ffffff14;color-scheme:dark}
+body.priv{--bg:#050505;--ink:#e6e6e6;--mute:#9a9a9a;--card:#161616;--line:#2b2b2b;--acc:#ddd;--glow:#ffffff14;color-scheme:dark}
 *{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,Roboto,sans-serif;-webkit-font-smoothing:antialiased;overflow:hidden;overscroll-behavior:none}
 #reachveil{position:fixed;left:0;right:0;top:0;height:46vh;z-index:3;display:none;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--mute);font-size:13px;background:color-mix(in srgb,var(--bg) 88%,transparent);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
@@ -271,9 +271,17 @@ let prevTab=null;
 function select(id,anim){const t=tabs.find(x=>x.id===id);if(!t)return;if(id!==cur)prevTab=cur;if(t.ws!==curWs())setPref("ws",t.ws);toolsShow(true);if(id!==cur)maybeFloat(cur);if(floating===t.native){floating=null;native("floatClose",{stop:false}).catch(()=>{})}if(bgMedia===id){bgMedia=null;native("media",{id:t.native,action:"release"}).catch(()=>{})}cur=id;t.last=Date.now();show(null);
   if(anim){const p=$("#pill");p.classList.add(anim);setTimeout(()=>p.classList.remove(anim),180)}
   if(t.url&&!t.native)openNative(t);render()}
+// A link opened from a private tab stays private.
+const privNow=()=>!!(T()&&T().priv);
+function bgTab(u,priv){const keep=cur,t=newTab(priv,true,true);t.url=u;cur=keep;inv("open_tab",{input:u,private:priv,space:priv?"":spaceOf(t.ws)}).then(id=>{t.native=id;inv("switch_tab",{label:T().native||"none"});render();toast(priv?"Opened in a private background tab":"Opened in a background tab")}).catch(()=>{})}
 async function openNative(t){try{const r=await inv("open_tab",{input:t.url,private:t.priv,space:spaceOf(t.ws)});t.native=typeof r==="string"?r:r;render()}catch(e){toast("Couldn’t open that page")}}
-let touring=false;
-function syncNative(){const t=T();inv("switch_tab",{label:(!sheet||dock)&&!typing&&!touring&&t&&t.native?t.native:"none"}).catch(()=>{})}
+let touring=false,calling=false;   // a call fills the screen, so the page steps aside
+function syncNative(){const t=T();inv("switch_tab",{label:(!sheet||dock)&&!typing&&!touring&&!calling&&t&&t.native?t.native:"none"}).catch(()=>{})}
+// The page is a native view above this screen: anything drawn here over the page would be hidden behind it.
+// While a page is in front, notices, new messages and download progress are native cards on top of it (TabsPlugin.card).
+const overPage=()=>{const t=T();return (!sheet||!!dock)&&!typing&&!touring&&!calling&&!!(t&&t.native)&&!document.querySelector(".act.on")};
+const cardH={};function card(o){cardH[o.id]=o;const {onTap,onAction,...x}=o;native("card",x).catch(()=>{})}
+const cardHide=id=>{if(cardH[id]){delete cardH[id];native("card",{id,show:false}).catch(()=>{})}};
 // Hands-on welcome walkthrough (coach.js): you do each thing for real; the page itself is hidden while it runs.
 async function tourVideos(){const U1="https://m.youtube.com/watch?v=dQw4w9WgXcQ",U2="https://m.youtube.com/watch?v=jNQXAC9IVRw";
   splitClose();await go(U1);const keep=cur,t=newTab(false,true,true);t.url=U2;cur=keep;
@@ -307,9 +315,10 @@ function startTour(){touring=true;show(null);syncNative();const u0=(T()||{}).url
      extra:b=>{const g=document.createElement("button");g.textContent="Open the guide";g.onclick=()=>{HUSH_COACH_END();openGuide()};b.querySelector(".hc-row").insertBefore(g,b.querySelector("[data-a=back]"))}}
   ],{onEnd:fin});
   window.HUSH_COACH_END=()=>{document.getElementById("hc")?.remove();fin()}}
-async function closeTab(id){const t=tabs.find(x=>x.id===id);const back=t&&!t.priv&&/^https?:/.test(t.url||"")?{url:t.url,ws:t.ws}:null;if(t&&t.native&&floating===t.native){floating=null;native("floatClose",{stop:true}).catch(()=>{})}if(t&&t.native)inv("close_tab",{label:t.native}).catch(()=>{});
+const closedStack=[];function reopenTab(){const b=closedStack.pop();if(!b)return toast("No recently closed tabs");if(b.ws!==curWs()&&wsList().includes(b.ws))setPref("ws",b.ws);newTab();go(b.url)}
+async function closeTab(id){const t=tabs.find(x=>x.id===id);const back=t&&!t.priv&&!t.tor&&/^https?:/.test(t.url||"")?{url:t.url,ws:t.ws}:null;if(back){closedStack.push(back);if(closedStack.length>25)closedStack.shift()}if(t&&t.native&&floating===t.native){floating=null;native("floatClose",{stop:true}).catch(()=>{})}if(t&&t.native)inv("close_tab",{label:t.native}).catch(()=>{});
   splitSet.delete(id);tabs=tabs.filter(x=>x.id!==id);if(!inWs().length)newTab(false,true);else if(cur===id)cur=inWs().at(-1).id;splitSet.delete(cur);if(!splitSet.size){splitWith=null;native("splitTab",{id:""}).catch(()=>{})}render();saveSession();if(sheet==="switcher")drawSwitcher();
-  if(back)toast("Tab closed",["Undo",()=>{if(back.ws!==curWs())setPref("ws",back.ws);newTab();go(back.url)}])}
+  if(back)toast("Tab closed",["Undo",reopenTab])}
 function step(d){const w=inWs();if(w.length<2){toast(d>0?"No tab to the right":"No tab to the left");return}const i=w.findIndex(t=>t.id===cur),j=i+d;
   if(j<0||j>=w.length){toast(d>0?"Last tab":"First tab");return}vibe();select(w[j].id,d>0?"sl":"sr");toast(bare(w[j].url)||"New tab")}
 function goHome(){const t=T();if(!t||!t.native)return;inv("close_tab",{label:t.native}).catch(()=>{});t.native=null;t.url="";t.title="";t.canBack=false;t.canFwd=false;show(null);syncNative();render();saveSession()}
@@ -339,7 +348,7 @@ function render(){
 }
 function progress(on){const b=$("#bar");b.classList.remove("done");if(on){b.classList.remove("on");void b.offsetWidth;b.classList.add("on")}else{b.classList.remove("on");b.classList.add("done")}}
 let saveT;function saveSession(){if(pref("restore")!=="on")return;clearTimeout(saveT);saveT=setTimeout(()=>
-  inv("session_save",{tabs:tabs.filter(t=>!t.priv&&t.url.startsWith("https://")).map(t=>({url:t.url,ws:t.ws}))}).catch(()=>{}),800)}
+  inv("session_save",{tabs:tabs.filter(t=>!t.priv&&!t.tor&&t.url.startsWith("https://")).map(t=>({url:t.url,ws:t.ws}))}).catch(()=>{}),800)}
 const fmt=n=>n>=1e6?(n/1e6).toFixed(1)+"M":n>=1e4?Math.round(n/1e3)+"k":n.toLocaleString();
 async function loadStats(){try{const s=await inv("get_stats"),el=$("#stats");if(el)el.innerHTML=s.total||1?HX.report(s.week||0):"Ads, trackers and cookie banners are blocked automatically."}catch(e){}}
 
@@ -366,7 +375,7 @@ gesture($("#top"),{left:()=>step(1),right:()=>step(-1),
 let tabsT=0;
 gesture($("#tb-tabs"),{tap:()=>{if(tabsT){clearTimeout(tabsT);tabsT=0;if(prevTab&&tabs.some(x=>x.id===prevTab)){select(prevTab);toast("Back to your previous tab")}else openSwitcher();return}
     tabsT=setTimeout(()=>{tabsT=0;openSwitcher()},260)},long:()=>{if(T()?.native){vibe();inv("page_action",{action:"wheel"}).catch(()=>{})}}});
-gesture($("#tb-back"),{tap:goBack,long:()=>{drawHistory();show("history")}});$("#tb-fwd").onclick=()=>inv("nav",{action:"fwd"});gesture($("#tb-new"),{tap:()=>newTab(),long:()=>actions("New tab",[["Paste and go",pasteGo],["New private tab",()=>newTab(true)],["New tab",()=>newTab()]])});
+gesture($("#tb-back"),{tap:goBack,long:()=>{drawHistory();show("history")}});$("#tb-fwd").onclick=()=>inv("nav",{action:"fwd"});gesture($("#tb-new"),{tap:()=>newTab(),long:()=>actions("New tab",[["Paste and go",pasteGo],["Reopen closed tab",reopenTab],["New private tab",()=>newTab(true)],["New tab",()=>newTab()]])});
 // Paste and go: open whatever link (or search) you just copied, in a new tab.
 async function pasteGo(){let t="";try{t=((await native("clipText"))||{}).text||""}catch(e){}t=t.trim();
   if(!t)return toast("Nothing copied yet — copy a link first");newTab();go(t.slice(0,2000))}
@@ -416,6 +425,8 @@ $("#reload").onclick=()=>{const t=T();if(t&&t.native){progress(true);inv("nav",{
 window.__hushEvent=(name,d)=>{
   // Groq's key page handed over a new key (harden.js): connect the assistant, close that tab, open the assistant.
   if(name==="groqKey"){toast("Checking your key through Tor…");HX.ai.connectGroq(d.key).then(()=>{const t=tabs.find(x=>x.native===d.id);if(t&&inWs().length>1)closeTab(t.id);toast("✓ "+HX.aiName()+" is ready — powered by Groq");openAssistant()}).catch(e=>toast(String(e&&e.message||e)));return}
+  if(name==="card"){const c=cardH[d.id];if(!c)return;const f=d.a==="action"?c.onAction:c.onTap;cardHide(d.id);if(f)f();return}
+  if(name==="torNeeded"){const t=tabs.find(x=>x.native===d.id);if(t)t.url=d.url;torFor(d.url);return}
   if(name==="splitFocus"){splitFocusNat=d.id||null;render();return}
   if(name==="splitMenu"){const t=tabs.find(x=>x.native===d.id);if(!t)return;splitMix=!!d.mix;
     actions(bare(t.url)||"This pane",[["Swap places",()=>native("splitSwap")],
@@ -424,20 +435,21 @@ window.__hushEvent=(name,d)=>{
       ["Close this pane",()=>closeTab(t.id)]])}
   if(name==="floatEnded"){if(floating===d.id)floating=null;return}if(name==="favicon"){if(typeof d.data==="string"&&d.data.startsWith("data:image/png;base64,")&&d.data.length<20000)saveIcon(d.host||"",d.data);return}if(name==="blocked"){HX.siteHit(d.host,+d.n||0);return}
   if(name==="popupBlocked"){HX.bump("pop");toast("Blocked a popup ad — you stayed on the page");return}
-  if(name==="linkTab"){const u=d.url;if(!/^https?:/.test(u))return;const keep=cur,t=newTab(false,true);t.url=u;cur=keep;inv("open_tab",{input:u,space:spaceOf(t.ws)}).then(id=>{t.native=id;inv("switch_tab",{label:T().native||"none"});render()});toast("Opened in a background tab");return}
+  if(name==="linkTab"){const u=d.url;if(!/^https?:/.test(u))return;const s=tabs.find(x=>x.native===d.id);bgTab(u,!!(s&&s.priv));return}
   if(name==="tabUrl"){const t=tabs.find(x=>x.native===d.id);if(!t)return;t.url=d.url;t.title=d.title||t.title;t.canBack=d.canBack;t.canFwd=d.canFwd;
     if(d.state==="finished"&&torOn)HX.bump("tor");
     if(d.state==="finished"&&t.id===cur){const n=HX.tabNote.get(d.url);if(n)toast(""+n.slice(0,90))}
-    if(d.state==="finished"){if(!t.priv&&d.url.startsWith("http"))inv("history_add",{url:d.url,title:t.title||bare(d.url)}).catch(()=>{});if(!t.priv&&!torOn&&t.id===cur)HXBR.seen(d.url,brainA());if(t.id===cur)try{HM.api.togetherNav(d.url)}catch(e){}saveSession()}
-    if(d.state==="started"&&!torOn&&/^https?:/.test(d.url)&&listHas("tor_sites",bare(d.url))){setTor(true);toast("Tor mode on — you set this site to always use Tor")}
+    if(d.state==="finished"){if(!t.priv&&!torOn&&d.url.startsWith("http"))inv("history_add",{url:d.url,title:t.title||bare(d.url)}).catch(()=>{});if(!t.priv&&!torOn&&t.id===cur)HXBR.seen(d.url,brainA());if(t.id===cur)try{HM.api.togetherNav(d.url)}catch(e){}saveSession()}
+    if(torOn&&d.state==="started"&&d.url!==t.preTor)t.tor=true;   // opened inside Tor: never reload it outside
+    if(d.state==="started"&&!torOn&&/^https?:/.test(d.url)&&listHas("tor_sites",bare(d.url)))torFor(d.url);
     if(t.id===cur){progress(d.state==="started");toolsShow(true);render();requestAnimationFrame(insets)}}
   else if(name==="pdf"){if(pref("pdf_viewer")==="false")native("downloadUrl",{url:d.url,ua:d.ua}).catch(()=>{});else openPdf(d)}
   else if(name==="update"){const t=$("#a-updt");if(t)t.textContent=d.state==="failed"?"The download didn’t finish — tap to try again":"Ready — confirm on the install screen";if(d.state==="failed")toast("Update download failed")}
-  else if(name==="download"){if(d.state==="started")toast("Downloading "+(d.name||"file")+"…",["View",()=>{drawDownloads();show("downloads")}]);else if(d.state==="done")toast((d.name||"File")+" downloaded",["Open",()=>native("downloadOpen",{id:String(d.id)}).catch(()=>toast("No app can open this file"))]);else if(d.state==="failed")toast("Download failed"+(d.name?": "+d.name:""));HX.dl.event(d);if(d.state==="done")vibe();if(sheet==="downloads")drawDownloads()}
+  else if(name==="download"){HX.dl.event(d);if(d.state==="done")vibe();if(sheet==="downloads")drawDownloads()}
   else if(name==="tabAudio"){const t=tabs.find(x=>x.native===d.id);if(t&&t.audio!==!!d.audio){t.audio=!!d.audio;render();if(sheet==="switcher")drawSwitcher()}}
   else if(name==="listen"){listenSt=d.state;if(d.state==="empty")toast("Nothing to read on this page");else if(d.state==="unavailable")toast("No voice is installed — check Android text-to-speech settings");
     else if(d.state==="done")listenSt="";if(sheet==="menu")drawMenu()}
-  else if(name==="peek"){if(d.state==="expanded"){const t={id:nid++,native:d.id,url:d.url,title:"",priv:false,ws:curWs(),canBack:false,canFwd:false,last:Date.now()};tabs.push(t);cur=t.id;render();saveSession();toast("Opened as a tab")}}
+  else if(name==="peek"){if(d.state==="expanded"){const t={id:nid++,native:d.id,url:d.url,title:"",priv:!!d.priv,ws:curWs(),canBack:false,canFwd:false,last:Date.now()};tabs.push(t);cur=t.id;render();saveSession();toast("Opened as a tab")}}
   else if(name==="pick"){toast("Removed — it stays hidden on "+bare("https://"+d.host));inv("add_custom_filter",{filter:d.host+"##"+d.sel}).then(loadState).catch(()=>{})}
   else if(name==="screenshot"){if(typeof d.data!=="string"||!d.data.startsWith("data:image/png;base64,"))return;show("xs");$("#xs").innerHTML="";const t=T();
     HX.markup(d.data,{name:"Hush "+(t?bare(t.url):""),save:async x=>{await native("saveImage",{data:x});setTimeout(()=>show(null),0);return "Photos › Pictures/Hush"}});
@@ -453,9 +465,9 @@ window.__hushEvent=(name,d)=>{
   else if(name==="longpress"){if(!d.url)return;const u=d.url;
     actions(d.kind==="image"?"Image":u,[
       ...(d.kind==="image"?[]:[["Peek — preview without leaving",()=>native("peek",{url:u}).catch(e=>toast(String(e)))]]),
-      ["Open in new tab",()=>{const t=newTab(false,true);t.url=u;openNative(t);render();toast("Opened in new tab")}],
+      ["Open in new tab",()=>{const t=newTab(privNow(),true);t.url=u;openNative(t);render();toast("Opened in new tab")}],
       ...(d.kind==="image"||!T()?.native?[]:[["⬒ Open in split screen (new tab beside this one)",()=>openInSplit(u)]]),
-      ["Open in background",()=>{const keep=cur,t=newTab(false,true);t.url=u;cur=keep;inv("open_tab",{input:u,space:spaceOf(t.ws)}).then(id=>{t.native=id;inv("switch_tab",{label:T().native||"none"});render()});toast("Opened in background")}],
+      ["Open in background",()=>bgTab(u,privNow())],
       ["Open in private tab",()=>{const t=newTab(true,true);t.url=u;openNative(t);render()}],
       ["Copy link",()=>copy(u)],["Show QR code",()=>qrSheet(u)]])}
   else if(name==="icon"){/* the app's own guess can belong to the previous page: icons now come from the page itself ("favicon") */}
@@ -485,7 +497,7 @@ function torInfo(){$("#xs").innerHTML=head("What is Tor?")+'<div style="padding:
 // Hush Messenger (full-screen sheet). Stays connected through Tor in the background once set up.
 const HM=HushMsg({ai:{ready:()=>HX.ai.status()==="ready",ask:(p,on)=>HX.ai.ask(p,on,200)},haptic:vibe,inv,secret:{get:n=>native('secretGet',{name:n}).then(r=>r&&typeof r.value==='string'?r.value:null),set:(n,v)=>native('secretSet',{name:n,value:v}),del:n=>native('secretDel',{name:n})},biometric:()=>native('biometric'),invRaw:(c,d,h)=>window.__TAURI__.core.invoke(c,d,{headers:h}),listen:(e,f)=>window.__TAURI__.event.listen(e,f),toast,mobile:true,open:u=>{show(null);newTab(false,true);go(u)},
   page:()=>{const t=T();return t&&t.native&&!t.priv&&/^https?:/.test(t.url)?{url:t.url}:null},
-  badge:n=>{for(const b of [$("#msg-btn"),$("#tb-msg")]){b.classList.toggle("msgdot",n>0);b.dataset.n=n>99?"99+":n}},banner:m=>{if(sheet==="msgs")return;msgBanner(m)},notify:m=>native("notify",{key:m.key,title:m.title,text:m.text,count:m.count||1}).catch(()=>{}),clearNotif:k=>native("clearNotif",{key:k}).catch(()=>{}),live:on=>{native("msgLive",{on}).catch(()=>{});if(on&&!pref("notif_asked")){setPref("notif_asked","1");native("notifPerm").catch(()=>{})}},qr:s=>{try{return hushQR.svg(s)}catch(e){return ""}},close:()=>{HM.close();show(null)},
+  badge:n=>{for(const b of [$("#msg-btn"),$("#tb-msg")]){b.classList.toggle("msgdot",n>0);b.dataset.n=n>99?"99+":n}},banner:m=>{if(sheet==="msgs")return;msgBanner(m)},calling:on=>{calling=on;syncNative()},notify:m=>native("notify",{key:m.key,title:m.title,text:m.text,count:m.count||1}).catch(()=>{}),clearNotif:k=>native("clearNotif",{key:k}).catch(()=>{}),live:on=>{native("msgLive",{on}).catch(()=>{});if(on&&!pref("notif_asked")){setPref("notif_asked","1");native("notifPerm").catch(()=>{})}},qr:s=>{try{return hushQR.svg(s)}catch(e){return ""}},close:()=>{HM.close();show(null)},
   onIncoming:(key,txt,color)=>{if(sheet==="msgs")return;bubbleKey=key;native("bubble",{show:true,text:txt,color}).catch(()=>{})},
   saveImage:d=>native("saveImage",{data:d}).then(()=>toast("Saved to Photos")).catch(e=>toast(String(e))),
   media:(a,v)=>inv("page_action",{action:"media-"+a,arg:v==null?undefined:String(v)}).catch(()=>{}),
@@ -497,9 +509,9 @@ $("#mnote").onclick=()=>{show("echos");EC.openPage($("#echos"))};
 var bubbleKey=null;var splitWith=null;
 // The Hush guide (guide.js): "Try it" opens the real feature.
 function openGuide(){$("#xs").innerHTML='<div id="guidex" style="padding:14px 10px"></div>';show("xs");
-  HUSH_GUIDE.open($("#guidex"),{mobile:true,done:()=>show(null),act:a=>{const go={cmd:()=>show("cmd"),tabs:()=>{drawSwitcher();show("switcher")},site:()=>{drawSite();show("site")},
+  HUSH_GUIDE.open($("#guidex"),{mobile:true,done:()=>show(null),act:a=>{const go={cmd:()=>openCmd(),tabs:()=>{drawSwitcher();show("switcher")},site:()=>{drawSite();show("site")},
     settings:()=>{drawSettings();show("settings")},split:()=>splitMenu(),msgs:()=>openMsgs(),echo:()=>openEcho(),reading:()=>{drawReading();show("reading")},
-    gest:()=>{drawSettings();show("settings")},tor:()=>{show(null);toast("Tap the onion in the address bar")},assistant:()=>openAssistant()}[a];
+    gest:()=>{drawSettings();show("settings")},tor:()=>{show(null);drawMenu();show("menu");toast("Tor mode is a switch in this menu")},assistant:()=>openAssistant()}[a];
     try{show(null);go&&go()}catch(e){toast("Open it from the menu")}}})}
 // Split screen (2–4 tabs): tap a pane for its sound + highlight; videos fill their pane with full controls.
 const splitSet=new Set();
@@ -509,8 +521,8 @@ async function splitToggle(id){const t=tabs.find(x=>x.id===id);if(!t||!t.native)
     toast(splitSet.size?`Split screen · ${(r&&r.count)||splitSet.size+1} tabs — tap one for its sound`:"Split screen closed")}catch(e){toast(String(e&&e.message||e))}}
 // Open a link as a new tab AND put it beside the page you're on (split screen) in one step. The page you're watching keeps playing.
 async function openInSplit(u){if(splitSet.size>=3)return toast("Split screen holds up to 4 tabs");
-  const keep=cur,t=newTab(false,true,true);t.url=u;cur=keep;
-  try{t.native=await inv("open_tab",{input:u,space:spaceOf(t.ws)});await inv("switch_tab",{label:T().native||"none"});
+  const pv=privNow(),keep=cur,t=newTab(pv,true,true);t.url=u;cur=keep;
+  try{t.native=await inv("open_tab",{input:u,private:pv,space:pv?"":spaceOf(t.ws)});await inv("switch_tab",{label:T().native||"none"});
     await native("splitTab",{id:t.native});splitSet.add(t.id);splitWith=[...splitSet][0];splitMode();render();toast("Split screen · tap a half for its sound")}
   catch(e){toast(String(e&&e.message||e))}}
 function splitClose(){splitSet.clear();splitWith=null;native("splitTab",{id:""}).catch(()=>{});show(null)}
@@ -533,7 +545,8 @@ function splitMenu(){const sc=scenes(),on=splitSet.size>0,spot=pref("split_mode"
 
 // ---------- Murmur banner: a message shows at the top of the app; tap opens the chat, swipe up (or wait) to dismiss ----------
 let bnT=0,bnKey=null,bnN=0;
-function msgBanner(m){const el=$("#msgbn");bnN=(bnKey===m.key&&el.classList.contains("on"))?bnN+1:1;bnKey=m.key;
+function msgBanner(m){if(overPage()){vibe();card({id:"msg",title:m.name,text:m.text,ini:m.ini||"?",color:/^#/.test(m.color||"")?m.color:"#2A9D8F",top:true,ms:6500,onTap:()=>openMsgs(m.key)});return}
+  const el=$("#msgbn");bnN=(bnKey===m.key&&el.classList.contains("on"))?bnN+1:1;bnKey=m.key;
   el.innerHTML=`<i style="background:${m.color}">${esc(m.ini||"?")}</i><div><b>${esc(m.name)}</b><span>${esc(m.text)}</span></div>${bnN>1?`<em>+${bnN-1}</em>`:""}`;
   el.classList.add("on");vibe();clearTimeout(bnT);bnT=setTimeout(()=>el.classList.remove("on"),6500)}
 {const el=$("#msgbn");let y0=null;
@@ -581,9 +594,16 @@ function npDraw(){const t=tabs.find(x=>x.id===bgMedia);$("#np").style.display=t&
 gesture($("#np"),{tap:()=>{const t=tabs.find(x=>x.id===bgMedia);if(!t)return;actions("♪ "+bare(t.url),[
   [bgPaused?"Play":"Pause",()=>{bgPaused=!bgPaused;native("media",{id:t.native,action:bgPaused?"pause":"play"}).then(()=>{if(bgPaused)native("media",{id:t.native,action:"keep"})});npDraw()}],
   ["Mini player",()=>miniPlayer(t)],["Go to this tab",()=>select(t.id)],["Stop",()=>{native("media",{id:t.native,action:"pause"});bgMedia=null;npDraw()}]])}});
-async function setTor(on){show(null);try{
-  if(on){toast("Connecting to Tor… the first time can take ~20 s");const port=await inv("tor_start");await native("torMode",{on:true,port});toast("Tor mode on — sites can’t see your IP")}
-  else{await native("torMode",{on:false});toast("Tor mode off")}
+// First time: say plainly what Tor mode does to sign-ins on this phone (cookies are cleared so sites can't connect the two).
+const torAsk=()=>pref("tor_ok")==="1"?Promise.resolve(true):new Promise(r=>{let done=false;const fin=v=>{if(!done){done=true;$("#scrim").onclick=closeActions;r(v)}};
+  actions("Tor mode hides your address from every site. Switching it on or off signs you out of websites on this phone.",[["Turn on Tor mode",()=>{setPref("tor_ok","1");fin(true)}],["Not now",()=>fin(false)]]);$("#scrim").onclick=()=>{closeActions();fin(false)}});
+let torBusy=false;
+// A site on your "Always use Tor" list: nothing was requested yet. Turn Tor on, then open it.
+async function torFor(url){if(torBusy||torOn)return;torBusy=true;try{const id=cur;await setTor(true);if(torOn)toast("Opened through Tor — you set this site to always use Tor");else{const t=tabs.find(x=>x.id===id);if(t&&t.native){inv("close_tab",{label:t.native}).catch(()=>{});t.native=null;t.url="";t.title="";syncNative();render()}toast("Not opened — this site only opens through Tor")}}finally{torBusy=false}}
+async function setTor(on){show(null);if(on&&!await torAsk())return;try{
+  if(on){toast("Connecting to Tor… the first time can take ~20 s");const port=await inv("tor_start");await native("torMode",{on:true,port});tabs.forEach(t=>t.preTor=t.url);toast("Tor mode on — sites can’t see your IP")}
+  else{let n=0;for(const t of tabs.filter(x=>x.tor)){n++;if(t.native)await inv("close_tab",{label:t.native}).catch(()=>{});splitSet.delete(t.id);Object.assign(t,{native:null,url:"",title:"",thumb:null,tor:false,canBack:false,canFwd:false})}
+    await native("torMode",{on:false});toast(n?"Tor mode off — pages you opened in Tor were closed":"Tor mode off")}
   torOn=on;document.body.classList.toggle("tor",on);render()}catch(e){toast(String(e))}}
 const HX=HushX({alert:(t,x)=>{if(document.visibilityState==="hidden")native("notify",{key:"hush-scores",title:t,text:x,count:1}).catch(()=>{});else toast(t+": "+x)},askNotify:()=>native("notifPerm").catch(()=>{}),dlOpen:d=>/\.pdf$/i.test(d.name||"")&&d.url&&/^https:/.test(d.url)&&pref("pdf_viewer")!=="false"?openPdf({url:d.url,name:d.name}):native("downloadOpen",{id:d.id}).catch(e=>toast(String(e&&e.message||e))),dlCancel:d=>native("downloadCancel",{id:d.id}).catch(()=>{}),inv,pref,setPref,toast,open:u=>{show(null);go(u)},state:()=>state,reload:()=>loadState(),mobile:true,act:id=>runAction(id),
   watchPick:()=>{if(!T()?.native)return toast("Open the page you want to watch first");show(null);setTimeout(()=>native("pick",{mode:"watch"}),200);toast("Tap the price or text to watch")},
@@ -593,23 +613,23 @@ function renderHome(t){const v=$("#view");HX.home(v,{priv:!!t?.priv,icon,long:tr
   bottom:`<p class="hint hx-mute">Swipe the address bar ← → to switch tabs · hold a link to peek · hold a shortcut to edit</p>`,after:loadStats})}
 setInterval(()=>HX.archiveSweep(tabs,cur,id=>closeTab(id)),5*60000);
 setInterval(()=>{HX.destructSweep(tabs,id=>closeTab(id));if(sheet==="switcher")drawSwitcher()},20000);
-HX.syncTabsSource(()=>tabs.filter(t=>!t.priv).map(t=>({u:t.url,n:t.title})));HX.syncInit(HM);HX.dl.drop({pos:{top:"calc(env(safe-area-inset-top,0px) + 8px)"},suppress:()=>sheet==="downloads",onAll:()=>{drawDownloads();show("downloads")}});setInterval(()=>HX.watchSweep(),5*60000);setTimeout(()=>HX.watchSweep(),20000);
+HX.syncTabsSource(()=>tabs.filter(t=>!t.priv&&!t.tor).map(t=>({u:t.url,n:t.title})));HX.syncInit(HM);HX.dl.drop({pos:{top:"calc(env(safe-area-inset-top,0px) + 8px)"},suppress:()=>sheet==="downloads",onAll:()=>{drawDownloads();show("downloads")},over:c=>{if(!c){cardHide("dl");return false}if(!overPage())return false;card({id:"dl",top:true,title:c.title,text:c.text,progress:c.progress==null?-2:c.progress,action:c.action,ms:c.ms||0,onTap:c.onTap,onAction:c.onAction});return true}});setInterval(()=>HX.watchSweep(),5*60000);setTimeout(()=>HX.watchSweep(),20000);
 function openWatch(){$("#xs").innerHTML=head("Change watch")+'<div id="wx" style="padding:0 4px 20px"></div>';wire($("#xs"));HX.watchPanel($("#wx"),u=>{newTab(false,true);go(u)});show("xs")}
 async function panic(){show(null);try{HM.api.lockNow();EC.close()}catch(e){}
   const gone=tabs.filter(t=>t.priv).map(t=>t.id);for(const id of gone)await closeTab(id).catch(()=>{});if(torOn)inv("tor_new_identity").catch(()=>{});
   native("bubble",{show:false}).catch(()=>{});toast("Panic: private tabs closed, Murmur locked")}
 function runAction(id){const t=T();const A={memory:()=>openMemory(),gameday:()=>openGameDay(),privacy:()=>openPolicy(),summarize:()=>openAssistant("sum"),vault:()=>openVault(),panic,back:()=>inv("nav",{action:"back"}),forward:()=>inv("nav",{action:"fwd"}),reload:()=>inv("nav",{action:"reload"}),newtab:()=>newTab(),closetab:()=>closeTab(cur),
-  reopen:()=>toast("Nothing to reopen"),nexttab:()=>step(1),prevtab:()=>step(-1),top:()=>inv("page_action",{action:"scroll-top"}),bottom:()=>inv("page_action",{action:"scroll-bottom"}),find:()=>findMode(true),
+  reopen:()=>reopenTab(),nexttab:()=>step(1),prevtab:()=>step(-1),top:()=>inv("page_action",{action:"scroll-top"}),bottom:()=>inv("page_action",{action:"scroll-bottom"}),find:()=>findMode(true),
   reader:()=>inv("page_action",{action:"reader"}),listen:()=>{native("listen",{action:listenSt?"stop":"start",rate:lRate});listenSt=listenSt?"":"playing"},screenshot:()=>native("screenshot").catch(e=>toast(String(e))),
   tor:()=>setTor(!torOn),newid:()=>inv("tor_new_identity").then(()=>inv("nav",{action:"reload"})).catch(e=>toast(String(e))),bookmark:()=>t&&inv("bookmark_add",{title:t.title||bare(t.url),url:t.url}).then(loadState),
   copylink:()=>t&&copy(t.url),dark:async()=>{await setPref("force_dark",pref("force_dark")==="true"?"false":"true");applyDarkNow()},alltabs:()=>openSwitcher(),home:()=>newTab(false,true),
-  private:()=>newTab(true),mute:()=>toggleMute(t),boosts:()=>{drawMenu();$("#m-boost")?.click()},destruct:()=>{if(!t)return;actions("Self-destruct this tab",HX.DESTRUCT.map(([l,m])=>[l,()=>{t.destruct=m?Date.now()+m*60000:0;toast(m?"Closes in "+l:"Off")}]))}};
+  private:()=>newTab(true),mute:()=>toggleMute(t),boosts:()=>{if(!T()?.native)return toast("Open a website first");drawMenu();$("#m-boost")?.click()},destruct:()=>{if(!t)return;actions("Self-destruct this tab",HX.DESTRUCT.map(([l,m])=>[l,()=>{t.destruct=m?Date.now()+m*60000:0;toast(m?"Closes in "+l:"Off")}]))}};
   (A[id]||(()=>{}))()}
 let dock=null;
 function show(id){if(dock&&id!==dock){$("#"+dock).classList.remove("dock");dock=null;setTimeout(insets,30)}sheet=id;try{const cp=JSON.parse(localStorage.getItem("hush.msg.prefs")||"{}").curtain!==false;native("secure",{on:cp&&(id==="msgs"||id==="echos")}).catch(()=>{})}catch(e){}["switcher","menu","settings","downloads","site","history","cmd","reading","focus","about","xs","msgs","echos","privacy"].forEach(s=>$("#"+s).classList.toggle("on",s===id));
   if(id!=="cmd"&&document.activeElement?.id==="cmdq")document.activeElement.blur();syncNative()}
 const head=title=>`<div class="grab"></div><h2>${title}<button class="btn sm" data-done>Done</button></h2>`;
-const wire=el=>{el.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>show(null));const h=el.querySelector("h2");if(h)sheetGestures(h)};
+const wire=el=>{HX.a11y(el);el.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>show(null));const h=el.querySelector("h2");if(h)sheetGestures(h)};
 const item=(label,sub,right="")=>`<div class="item"><div>${label}${sub?`<small>${sub}</small>`:""}</div>${right}</div>`;
 const seg=(k,opts)=>`<div class="seg">${opts.map(([v,l])=>`<button data-k="${k}" data-v="${v}" class="${pref(k)===v?"on":""}">${l}</button>`).join("")}</div>`;
 
@@ -629,7 +649,7 @@ function drawSwitcher(dir){const el=$("#switcher"),list=inWs();
       $("#sw-other").innerHTML=more.length?`<p class="hint" style="margin:6px 2px 2px">In other workspaces</p>`+more.map(t=>`<button class="item" data-go="${t.id}"><div>${esc(t.title||bare(t.url)||"New tab")}<small>${esc(t.ws)} · ${esc(bare(t.url))}</small></div></button>`).join(""):"";
       $("#sw-other").querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>select(+b.dataset.go))};
     sq.onkeydown=e=>{if(e.key==="Enter"){const c=[...el.querySelectorAll(".card")].find(x=>x.style.display!=="none");if(c)select(+c.dataset.id);else{const o=$("#sw-other [data-go]");if(o)o.click()}}}}
-  el.querySelectorAll("[data-ws]").forEach(b=>gesture(b,{tap:()=>switchWs(b.dataset.ws),hold:()=>{const w=b.dataset.ws;actions(w,[[sepWs(w)?"Own sign-ins: on — turn off":"Give this workspace its own sign-ins",async()=>{const l=(pref("ws_sep")||"").split("|").filter(Boolean);await setPref("ws_sep",(l.includes(w)?l.filter(x=>x!==w):[...l,w]).join("|"));toast(sepWs(w)?"New tabs in "+w+" keep their own logins":"New tabs in "+w+" share logins")}]])}}));
+  el.querySelectorAll("[data-ws]").forEach(b=>gesture(b,{tap:()=>switchWs(b.dataset.ws),long:()=>{const w=b.dataset.ws;actions(w,[[sepWs(w)?"Own sign-ins: on — turn off":"Give this workspace its own sign-ins",async()=>{const l=(pref("ws_sep")||"").split("|").filter(Boolean);await setPref("ws_sep",(l.includes(w)?l.filter(x=>x!==w):[...l,w]).join("|"));toast(sepWs(w)?"New tabs in "+w+" keep their own logins":"New tabs in "+w+" share logins")}]])}}));
   el.querySelector("[data-ws-new]").onclick=()=>{const n=prompt("New workspace name");if(n&&n.trim()){const name=n.trim().replace(/\|/g,"").slice(0,24);
     if(!wsList().includes(name))setPref("workspaces",[...wsList(),name].join("|")).then(()=>switchWs(name))}};
   el.querySelectorAll(".card").forEach(c=>{const id=+c.dataset.id;
@@ -652,50 +672,34 @@ function drawSwitcher(dir){const el=$("#switcher"),list=inWs();
   const ws=wsList(),i=ws.indexOf(curWs());
   gesture(el.querySelector(".chips"),{left:()=>i<ws.length-1&&switchWs(ws[i+1]),right:()=>i>0&&switchWs(ws[i-1])});
 }
-function drawMenu(){const el=$("#menu"),t=T(),live=!!(t&&t.native);
-  el.innerHTML=head("Menu")+`<div class="row"><button class="btn" id="m-back" ${live?"":"disabled"}>‹ Back</button><button class="btn" id="m-fwd" ${live&&t.canFwd?"":"disabled"}>Forward ›</button></div>
-   <div class="row"><button class="btn" id="m-find" ${live?"":"disabled"}>Find</button><button class="btn" id="m-read" ${live?"":"disabled"}>Reader</button><button class="btn" id="m-qr" ${live?"":"disabled"}>QR</button></div>
-   <div class="row"><button class="btn" id="m-later" ${live?"":"disabled"}>Read later</button><button class="btn" id="m-pdf" ${live?"":"disabled"}>Save as PDF</button><button class="btn" id="m-pip" ${live?"":"disabled"}>Pop-out video</button></div>
-   ${live?`<div class="row"><button class="btn" id="m-listen">${listenSt?"■ Stop reading":"▶ Listen"}</button><button class="btn" id="m-boost">Boosts</button><button class="btn" id="m-shot">Screenshot</button><button class="btn" id="m-shotfull">Whole page</button></div>`:""}
-   ${listenSt?`<div class="row"><button class="btn" id="l-prev">‹ Prev</button><button class="btn" id="l-pp">${listenSt==="paused"?"Resume":"Pause"}</button><button class="btn" id="l-next">Next ›</button><button class="btn" id="l-rate">${lRate}×</button></div>`:""}
-   <button class="item" id="m-echo"><div>Echo<small>${EC.unread()?EC.unread()+" new · ":""}share with friends, privately</small></div></button>
-   <button class="item" id="m-msg"><div>Murmur<small>${HM.unread()?HM.unread()+" unread · ":""}private chat through Tor</small></div></button>
-   <button class="item" id="m-ai"><div>${esc(HX.aiName())}<small>your AI assistant, offline on this phone — summarize pages, ask anything</small></div></button>
-   <button class="item" id="m-reach"><div>One-handed mode<small>Slides everything down within thumb reach · or swipe down on the bottom bar</small></div></button>
-   <button class="item" id="m-priv"><div>Privacy report<small>What Hush blocked this week · site permissions</small></div></button>
-   <button class="item" id="m-dock"><div>Side panel<small>Murmur, Echo or notes under the page — keep browsing above</small></div></button>
-   <button class="item" id="m-split"><div>⬒ Split screen<small>${splitSet.size?(splitSet.size+1)+" tabs open · layout, scenes, close":"up to 4 tabs · tap one for its sound"}</small></div></button>
-   <div class="item"><div>Tor mode <button class="btn sm" id="m-tori" aria-label="What is Tor?" style="padding:0 8px;min-width:0">ⓘ</button><small>${torOn?"on — every tab goes through Tor":"hide your IP and location from every site"}</small></div><button class="sw ${torOn?"on":""}" id="m-tor"></button></div>
-   ${torOn?'<button class="item" id="m-newid"><div>New Tor identity<small>fresh circuits and a new IP, then reload</small></div></button>':""}
-   <button class="item" id="m-arch"><div>Archived tabs<small>${+pref("archive")?"tabs unused for "+(+pref("archive")>=24?pref("archive")/24+" day(s)":pref("archive")+" hours")+" are archived":"off — tap to set up"}</small></div></button>
-   <button class="item" id="m-new"><div>New private tab<small>separate cookies & storage, gone when you close it</small></div></button>
-   <button class="item" id="m-bm" ${live?"":"disabled"}><div>Bookmark this page<small>shows on the start page</small></div></button>
-   <button class="item" id="m-cmd"><div>Commands<small>or hold the address bar</small></div></button>
-   <button class="item" id="m-hist"><div>History<small>${pref("history")==="on"?"on — kept only on this phone":"off"}</small></div></button>
-   <button class="item" id="m-dl"><div>Downloads<small>saved to your Downloads folder</small></div></button>
-   <button class="item" id="m-rl"><div>Reading list<small>${state.bookmarks.filter(b=>b.folder==="reading").length} saved</small></div></button>
-   <button class="item" id="m-focus"><div>Focus mode<small>${focusLeft()>0?"on — "+Math.ceil(focusLeft()/60)+" min left":"pause distracting sites"}</small></div></button>
-   <button class="item" id="m-set"><div>Settings<small>layout · color · dark mode · search · privacy</small></div></button>
-   <button class="item" id="m-about"><div>About Hush<small>updates · default browser · privacy · licenses</small></div></button>`;
-  wire(el);
-  $("#m-back").onclick=()=>{show(null);goBack()};$("#m-fwd").onclick=()=>{show(null);inv("nav",{action:"fwd"})};
-  $("#m-find").onclick=()=>{show(null);findMode(true)};$("#m-read").onclick=()=>{show(null);inv("page_action",{action:"reader"})};$("#m-qr").onclick=()=>qrSheet(t.url);
-  $("#m-new").onclick=()=>newTab(true);$("#m-cmd").onclick=openCmd;$("#m-hist").onclick=()=>{drawHistory();show("history")};
-  $("#m-bm").onclick=async()=>{try{await inv("bookmark_add",{title:t.title||bare(t.url),url:t.url});await loadState();show(null);toast("Bookmarked")}catch(e){toast("Couldn’t save")}};
-  $("#m-dl").onclick=()=>{drawDownloads();show("downloads")};$("#m-set").onclick=()=>{drawSettings();show("settings")};
-  $("#m-later").onclick=async()=>{await inv("bookmark_add",{title:t.title||bare(t.url),url:t.url,folder:"reading"});await loadState();show(null);toast("Added to reading list")};
-  $("#m-pdf").onclick=()=>{show(null);native("printPage")};$("#m-pip").onclick=()=>{show(null);toast("Start the video in fullscreen first for the best fit");native("pip")};
-  if($("#m-listen"))$("#m-listen").onclick=()=>{if(listenSt){native("listen",{action:"stop"});listenSt=""}else{native("listen",{action:"start",rate:lRate});listenSt="playing";toast("Reading aloud — controls in the menu")}show(null)};
-  if($("#m-boost"))$("#m-boost").onclick=()=>{const h=hostOf(t.url).replace(/^www\./,"");$("#xs").innerHTML=head("Boosts · "+esc(h))+'<div id="bx" style="padding:0 4px 20px"></div>';wire($("#xs"));
-    HX.boost($("#bx"),h,()=>inv("nav",{action:"reload"}).catch(()=>{}));show("xs")};
-  if($("#m-shot"))$("#m-shot").onclick=()=>{show(null);setTimeout(()=>native("screenshot").catch(e=>toast(String(e))),250)};
-  if($("#m-shotfull"))$("#m-shotfull").onclick=()=>{show(null);toast("Capturing the whole page…");setTimeout(()=>native("screenshot",{full:true}).catch(e=>toast(String(e))),250)};
-  if($("#l-pp"))$("#l-pp").onclick=()=>{native("listen",{action:listenSt==="paused"?"resume":"pause"})};
-  if($("#l-next"))$("#l-next").onclick=()=>native("listen",{action:"next"});if($("#l-prev"))$("#l-prev").onclick=()=>native("listen",{action:"prev"});
-  if($("#l-rate"))$("#l-rate").onclick=()=>{const R=[1,1.25,1.5,1.75,2,0.75];lRate=R[(R.indexOf(lRate)+1)%R.length];native("listen",{action:"rate",rate:lRate});drawMenu()};
-  $("#m-tor").onclick=()=>setTor(!torOn);$("#m-tori").onclick=e=>{e.stopPropagation();torInfo()};$("#m-ai").onclick=()=>openAssistant();$("#m-split").onclick=()=>splitMenu();$("#m-dock").onclick=()=>dockPick();$("#m-priv").onclick=()=>{drawPrivacy();show("privacy")};$("#m-reach").onclick=()=>{show(null);setTimeout(()=>setReach(true),120)};$("#m-msg").onclick=openMsgs;$("#m-echo").onclick=openEcho;if($("#m-newid"))$("#m-newid").onclick=async()=>{try{await inv("tor_new_identity");inv("nav",{action:"reload"}).catch(()=>{});toast("New identity")}catch(e){toast(String(e))}show(null)};
-  $("#m-arch").onclick=()=>{$("#xs").innerHTML=head("Archived tabs")+'<div id="arx" style="padding:0 4px 20px"></div>';wire($("#xs"));HX.archivePanel($("#arx"),u=>{newTab(false,true);go(u)});show("xs")};
-  $("#m-rl").onclick=()=>{drawReading();show("reading")};$("#m-focus").onclick=()=>{drawFocus();show("focus")};$("#m-about").onclick=()=>{drawAbout();show("about")}}
+function drawMenu(){const el=$("#menu"),t=T(),live=!!(t&&t.native),no={dis:!live},sh=id=>()=>show(id),page=(a,arg)=>()=>{show(null);inv("page_action",{action:a,arg}).catch(e=>toast(String(e)))};
+  const marked=live&&state.bookmarks.some(b=>b.url===t.url&&b.folder!=="reading"),shut=f=>()=>{show(null);f()};
+  el.innerHTML=head("Menu")+'<div id="mbox"></div>';
+  const boost=()=>{const h=hostOf(t.url).replace(/^www\./,"");$("#xs").innerHTML=head("Boosts · "+esc(h))+'<div id="bx" style="padding:0 4px 20px"></div>';wire($("#xs"));HX.boost($("#bx"),h,()=>inv("nav",{action:"reload"}).catch(()=>{}));show("xs")};
+  const listen=a=>()=>native("listen",{action:a});
+  HX.menu($("#mbox"),[
+    ["",[["set","Settings","",()=>{drawSettings();show("settings")},{id:"m-set"}],["cmd","Commands","Find anything",openCmd,{id:"m-cmd"}]]],
+    listenSt?["Reading aloud",[["back","Previous","",listen("prev")],["listen",listenSt==="paused"?"Resume":"Pause","",listen(listenSt==="paused"?"resume":"pause")],["fwd","Next","",listen("next")],["boost","Speed "+lRate+"×","",()=>{const R=[1,1.25,1.5,1.75,2,0.75];lRate=R[(R.indexOf(lRate)+1)%R.length];native("listen",{action:"rate",rate:lRate});drawMenu()}]]]:null,
+    live&&["This page",[
+      live?["fwd","Forward","",shut(()=>inv("nav",{action:"fwd"})),{dis:!t.canFwd,id:"m-fwd"}]:null,
+      ["star",marked?"Bookmarked":"Bookmark","",async()=>{try{if(marked)await inv("bookmark_remove",{url:t.url,reading:false});else await inv("bookmark_add",{title:t.title||bare(t.url),url:t.url});await loadState();show(null);toast(marked?"Bookmark removed":"Bookmarked")}catch(e){toast("Couldn’t save")}},{dis:!live,on:marked,id:"m-bm"}],
+      ["later","Read later","",async()=>{await inv("bookmark_add",{title:t.title||bare(t.url),url:t.url,folder:"reading"});await loadState();show(null);toast("Added to reading list")},no],
+      ["find","Find","",shut(()=>findMode(true)),no],["reader","Reader","",page("reader"),no],
+      ["listen",listenSt?"Stop reading":"Read aloud","",()=>{if(listenSt){native("listen",{action:"stop"});listenSt=""}else{native("listen",{action:"start",rate:lRate});listenSt="playing"}show(null);if(listenSt)toast("Reading aloud — controls in the menu")},no],
+      ["ai","Summarize","",()=>openAssistant("sum"),no],
+      ["shot","Screenshot","",shut(()=>setTimeout(()=>native("screenshot").catch(e=>toast(String(e))),250)),no],
+      ["page","Whole page","Long screenshot",shut(()=>{toast("Capturing the whole page…");setTimeout(()=>native("screenshot",{full:true}).catch(e=>toast(String(e))),250)}),no],
+      ["pdf","Save as PDF","",shut(()=>native("printPage")),no],["pip","Pop-out video","",shut(()=>native("pip")),no],["boost","Boosts","Restyle this site",boost,{dis:!live,id:"m-boost"}],["qr","QR code","",()=>qrSheet(t.url),no],
+      ["dev","Send to computer","",()=>{show(null);if(t.priv)return toast("Open a normal (non-private) page first");HX.syncSendTab(t.url,t.title)},no]]],
+    ["Private",[["tor",torOn?"Tor mode is on":"Tor mode",torOn?"Tap to turn off":"Hide your address",()=>setTor(!torOn),{on:torOn,id:"m-tor"}],torOn?["id","New identity","Fresh Tor circuit",async()=>{try{await inv("tor_new_identity");inv("nav",{action:"reload"});show(null);toast("New identity — fresh Tor circuits")}catch(e){toast(String(e))}}]:null,
+      ["priv","Private tab","Leaves nothing",()=>newTab(true),{id:"m-new"}],live&&["check","Privacy check","Grade this site",()=>openPolicy()],["shield","Privacy report","Blocked this week",()=>{drawPrivacy();show("privacy")}],["focus","Focus mode",focusLeft()>0?Math.ceil(focusLeft()/60)+" min left":"Pause distractions",()=>{drawFocus();show("focus")}],["block","Panic","Close & lock",()=>panic()],["guide","What is Tor?","",()=>torInfo()]]],
+    ["Your stuff",[["vault","Vault","Passwords",()=>openVault()],["dl","Downloads","",()=>{drawDownloads();show("downloads")},{n:HX.dl.active()}],["hist","History",pref("history")==="on"?"":"Off",()=>{drawHistory();show("history")}],["later","Reading list",state.bookmarks.filter(b=>b.folder==="reading").length+" saved",()=>{drawReading();show("reading")}],
+      ["brain","Memory","Search what you’ve read",()=>openMemory()],["dev","On my computer","Tabs open there",()=>openDevices()],
+      ["arch","Archived tabs",+pref("archive")?"":"Off",()=>{$("#xs").innerHTML=head("Archived tabs")+'<div id="arx" style="padding:0 4px 20px"></div>';wire($("#xs"));HX.archivePanel($("#arx"),u=>{newTab(false,true);go(u)});show("xs")}],["watch","Change watch","Price & text alerts",()=>openWatch()]]],
+    ["Hush",[["msg","Murmur","Messages & calls",()=>openMsgs(),{n:HM.unread(),id:"m-msg"}],["echo","Echo","Friends’ posts",openEcho,{n:EC.unread(),id:"m-echo"}],["ai",HX.aiName(),"Your assistant",()=>openAssistant()],["game","Game day","Scores & picks",()=>openGameDay()]]],
+    ["Layout",[["split","Split screen",splitSet.size?(splitSet.size+1)+" tabs open":"Up to 4 tabs",()=>splitMenu(),{id:"m-split"}],["dock","Side panel","Chat under the page",()=>dockPick()],["hand","One-handed","Slide everything down",shut(()=>setTimeout(()=>setReach(true),120))]]],
+    ["Help",[["guide","Guide","Every feature",()=>openGuide()],["report","Report a problem","",()=>openReport()],["about","About & updates","",()=>{drawAbout();show("about")}]]]]);
+  wire(el)}
 
 const siteKey=h=>{const p=h.split(".");return p.length>2?p.slice(-2).join("."):h};
 const listHas=(k,h)=>(pref(k)||"").split(",").filter(Boolean).some(x=>h.replace(/^www\./,"")===x||h.endsWith("."+x));
@@ -760,8 +764,8 @@ const brainA=()=>({on:()=>pref("brain")==="on",blocked:()=>String(pref("brain_sk
   read:async()=>{const f=JSON.parse(await inv("page_query",{q:"forms"})||"{}");const x=await inv("page_query",{q:"text"});const i=x.indexOf("\n\n");return{hasPassword:!!f.has,title:i>0?x.slice(0,i):"",text:i>0?x.slice(i+2):x}}});
 function openDevices(){const x=$("#xs");x.innerHTML="";x.style.padding="0";const d=document.createElement("div");d.style.cssText="flex:1;min-height:0;overflow:auto;padding:calc(env(safe-area-inset-top,0px) + 14px) 14px 28px";x.append(d);
   const o=HX.otherDevices(),e=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-  d.innerHTML=`<h2 style="margin:0 0 6px">On my ${o?o.name:"computer"}</h2>`+(o?`<p style="color:var(--mute);margin:0 0 12px">Updated ${new Date(o.at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})}</p>`+o.tabs.map(t=>`<div data-u="${e(t.u)}" style="padding:12px 2px;border-bottom:1px solid var(--line)"><b style="display:block;font-weight:600">${e(t.n||hostOf(t.u))}</b><small style="color:var(--mute)">${e(hostOf(t.u))}</small></div>`).join(""):`<p style="color:var(--mute)">Nothing yet. Link your computer in Murmur (Your Hush ID → Link another device) and its open tabs show up here.</p>`);
-  d.querySelectorAll("[data-u]").forEach(n=>n.onclick=()=>{show(null);newTab(false,true);go(n.dataset.u)});show("xs")}
+  d.innerHTML=head("On my "+(o?o.name:"computer"))+(o?`<p style="color:var(--mute);margin:0 0 12px">Updated ${new Date(o.at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})}</p>`+o.tabs.map(t=>`<div data-u="${e(t.u)}" style="padding:12px 2px;border-bottom:1px solid var(--line)"><b style="display:block;font-weight:600">${e(t.n||hostOf(t.u))}</b><small style="color:var(--mute)">${e(hostOf(t.u))}</small></div>`).join(""):`<p style="color:var(--mute)">Nothing yet. Link your computer in Murmur (Your Hush ID → Link another device) and its open tabs show up here.</p>`);
+  d.querySelectorAll("[data-u]").forEach(n=>n.onclick=()=>{show(null);newTab(false,true);go(n.dataset.u)});wire(d);const ob=new MutationObserver(()=>{if(!x.classList.contains("on")){x.style.padding="";ob.disconnect()}});ob.observe(x,{attributes:true,attributeFilter:["class"]});show("xs")}
 function openMemory(){const x=$("#xs");x.innerHTML="";x.style.padding="0";const d=document.createElement("div");d.style.cssText="flex:1;min-height:0;overflow:auto;padding:calc(env(safe-area-inset-top,0px) + 14px) 14px 28px";x.append(d);
   const obs=new MutationObserver(()=>{if(!x.classList.contains("on")){x.style.padding="";obs.disconnect()}});obs.observe(x,{attributes:true,attributeFilter:["class"]});
   HXBR.open(d,{pref,setPref,toast,open:u=>{show(null);newTab();go(u)},close:()=>show(null),aiName:HX.aiName(),ask:HX.ai.on()&&HX.ai.status()==="ready"?(pr,on)=>HX.ai.ask(pr,on,300):null});show("xs")}
@@ -797,7 +801,7 @@ function openCmd(){vibe();const el=$("#cmd");
 
 async function drawHistory(){const el=$("#history"),on=pref("history")==="on",list=on?await inv("history_list",{limit:300}).catch(()=>[]):[];
   el.innerHTML=head("History")+item("Remember history","Off by default · only on this phone · private tabs never",`<button class="sw ${on?"on":""}" id="h-on"></button>`)+
-   (on?`<input class="txt" id="h-q" placeholder="Search history"><div id="h-list"></div><button class="btn" id="h-clear">Clear all history</button>`:"");
+   (on?`<input class="txt" id="h-q" placeholder="Search history"><div id="h-list"></div><button class="btn" id="h-clear" style="flex:none">Clear all history</button>`:"");
   wire(el);$("#h-on").onclick=async()=>{await setPref("history",on?"off":"on");drawHistory()};
   if(!on)return;const paint=s=>{let day="";$("#h-list").innerHTML=list.filter(h=>!s||(h.url+h.title).toLowerCase().includes(s)).slice(0,200).map(h=>{
       const d=new Date(h.t*1000).toLocaleDateString(undefined,{weekday:"long",month:"short",day:"numeric"});return(d!==day?`<h3>${esc(day=d)}</h3>`:"")+
@@ -888,13 +892,14 @@ function drawSettings(){const el=$("#settings"),s=state.settings,sw=(k,on)=>`<bu
 }
 function clearData(){if(confirm("Clear cookies, cache and site data for every site?")){inv("clear_data");show(null);toast("Browsing data cleared")}}
 
-function toast(m,act){const e=$("#toast");e.textContent=m;e.style.pointerEvents="";
+function toast(m,act){if(overPage()){card({id:"toast",text:String(m),action:act?String(act[0]):"",ms:act?5000:2400,onAction:act&&act[1]});return}
+  const e=$("#toast");e.textContent=m;e.style.pointerEvents="";
   // Optional action, e.g. ["Undo", fn] — the toast stays a little longer and the button is tappable.
   if(act){const b=document.createElement("button");b.textContent=act[0];b.style.cssText="all:unset;margin-left:12px;font-weight:700;color:var(--acc2,#7cc7ff);cursor:pointer;pointer-events:auto";b.onclick=ev=>{ev.stopPropagation();e.classList.remove("on");act[1]()};e.append(b);e.style.pointerEvents="auto"}
   e.classList.add("on");clearTimeout(toast.t);toast.t=setTimeout(()=>{e.classList.remove("on");e.style.pointerEvents=""},act?5000:1800)}
 // ---------- links from other apps, shares, widget, tile, hush: imports ----------
 async function handleIncoming(){let u="";try{u=(await native("takeIntent")).url||""}catch(e){}if(!u)return;
-  if(u==="hush:chat:hush-scores")return;if(u.startsWith("hush:chat:")){openMsgs(u.slice(10));return}if(u==="hush:private")return newTab(true);if(u==="hush:search")return newTab();if(u==="hush:voice"){newTab(false,true);render();return voice()}
+  if(u==="hush:chat:hush-scores"||u==="hush:chat:call")return;if(u.startsWith("hush:chat:")){openMsgs(u.slice(10));return}if(u==="hush:private")return newTab(true);if(u==="hush:search")return newTab();if(u==="hush:voice"){newTab(false,true);render();return voice()}
   if(/^hush:(\/\/)?add/i.test(u)){const pk=await HM.addFromLink(u);if(pk){openMsgs(pk);toast("Contact added — say hi")}else{openMsgs();toast("Set up Murmur first, then scan again")}return}
   if(u.startsWith("hush://import")||u.startsWith("hush:import")){try{const raw=u.split("#")[1]||"",j=JSON.parse(decodeURIComponent(escape(atob(raw.replace(/-/g,"+").replace(/_/g,"/")))));
     const items=(j.b||[]).map(x=>({title:String(x[0]||""),url:String(x[1]||""),folder:String(x[2]||"")})).filter(x=>/^https?:\/\//.test(x.url));
@@ -911,7 +916,7 @@ function drawReading(){const el=$("#reading"),list=state.bookmarks.filter(b=>b.f
   el.innerHTML=head("Reading list")+(list.length?list.map((b,i)=>`<div class="item"><div style="flex:1" data-open="${esc(b.url)}">${esc(b.title||bare(b.url))}<small>${esc(bare(b.url))}</small></div><button class="btn sm" data-done-r="${esc(b.url)}">Done</button></div>`).join("")
     :`<div class="empty">Nothing saved yet.<br>Menu → “Read later” adds the page you’re on.</div>`)+`<p class="hint" style="text-align:center">Tip: Menu → “Save as PDF” keeps a page for offline reading.</p>`;
   wire(el);el.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{show(null);const t=T();if(t&&t.native){newTab(false,true)}go(b.dataset.open)});
-  el.querySelectorAll("[data-done-r]").forEach(b=>b.onclick=async()=>{await inv("bookmark_remove",{url:b.dataset.doneR});await loadState();drawReading()})}
+  el.querySelectorAll("[data-done-r]").forEach(b=>b.onclick=async()=>{await inv("bookmark_remove",{url:b.dataset.doneR,reading:true});await loadState();drawReading()})}
 
 function focusLeft(){return Math.max(0,+pref("focus_until")-Date.now()/1000)}
 function drawFocus(){const el=$("#focus"),left=focusLeft(),sites=pref("focus_sites").split(",").map(x=>x.trim()).filter(Boolean);

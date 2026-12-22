@@ -2,9 +2,9 @@
 <title>Hush</title>
 <style>
 /* Grayscale tokens — same names as mobile.html. Light / dark (system) / forced via [data-theme]. */
-:root{--bg:#f5f5f4;--card:#fff;--line:#e4e4e2;--ink:#161616;--mute:#8b8b88;--acc:#161616;--glow:#16161622;color-scheme:light}
-@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0f0f0f;--card:#1a1a1a;--line:#262626;--ink:#ececec;--mute:#777;--acc:#ececec;--glow:#ececec22;color-scheme:dark}}
-:root[data-theme=dark]{--bg:#0f0f0f;--card:#1a1a1a;--line:#262626;--ink:#ececec;--mute:#777;--acc:#ececec;--glow:#ececec22;color-scheme:dark}
+:root{--bg:#f5f5f4;--card:#fff;--line:#e4e4e2;--ink:#161616;--mute:#6b6b68;--acc:#161616;--glow:#16161622;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0f0f0f;--card:#1a1a1a;--line:#262626;--ink:#ececec;--mute:#9a9a9a;--acc:#ececec;--glow:#ececec22;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0f0f0f;--card:#1a1a1a;--line:#262626;--ink:#ececec;--mute:#9a9a9a;--acc:#ececec;--glow:#ececec22;color-scheme:dark}
 *{box-sizing:border-box;margin:0}
 body{background:var(--bg);color:var(--ink);font:13px/1.3 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;height:100vh;overflow:hidden;user-select:none}
 button{all:unset;cursor:pointer;color:var(--mute);width:32px;height:32px;border-radius:9px;display:grid;place-items:center;position:relative;flex:none}
@@ -320,9 +320,26 @@ async function removeWs(name){if(wsList().length<2)return toast('Keep at least o
   await setPref('workspaces',wsList().filter(w=>w!=name).join('|'));if(pref('ws')==name)await switchWs(wsList()[0])}
 
 // ---------- tabs ----------
-let split=null, findOn=false, statsT=null;
+let split=null, findOn=false, statsT=null, peeking=false;
 let touring=false;
-function sync(){const t=tab(cur);inv('show_content',{visible:!panel&&!touring&&!!t&&t.ws==curWs()}).catch(()=>{})}
+let calling=false;   // a call fills the window, so the page steps aside
+const overPage=()=>{const t=tab(cur);return !panel&&!touring&&!calling&&!peeking&&!!t&&t.ws==curWs()};
+function sync(){const t=tab(cur);inv('show_content',{visible:!panel&&!touring&&!calling&&!!t&&t.ws==curWs()}).catch(()=>{});if(!overPage()&&POP.length)popClear()}
+// Pop-ups over the page. The page is a native view above this one, so notices, download progress and new messages
+// are shown in their own small view (pop.html) on top of it. Without a page in front, the normal in-window ones are used.
+const POP=[];
+function popDraw(){const ins=layout.ins||{top:52,right:0},w=Math.min(380,innerWidth-24),h=POP.reduce((a,c)=>a+c.h+8,0);
+  if(!POP.length)return inv('set_pop',{x:0,y:0,w:1,h:1,visible:false}).catch(()=>{});
+  const cs=getComputedStyle(document.documentElement),vars={};for(const k of ['--bg','--card','--line','--ink','--mute','--acc'])vars[k]=cs.getPropertyValue(k).trim();
+  popDraw.last={cards:POP.map(({id,title,text,action,ini,color,progress,h})=>({id,title,text,action,ini,color,progress,h})),vars};
+  inv('set_pop',{x:innerWidth-ins.right-w-12,y:ins.top+8,w,h:h-8,visible:true}).catch(()=>{});T.event.emitTo&&T.event.emitTo('pop','pop-state',popDraw.last).catch(()=>{})}
+function pop(c){const i=POP.findIndex(x=>x.id==c.id);if(i>=0)clearTimeout(POP[i].t);
+  c.h=c.progress!=null?76:c.title?64:String(c.text||'').length>(c.action?38:52)?58:42;if(i>=0)POP[i]=c;else POP.unshift(c);POP.length=Math.min(POP.length,4);
+  if(c.ms)c.t=setTimeout(()=>popHide(c.id),c.ms);popDraw()}
+function popHide(id){const i=POP.findIndex(x=>x.id==id);if(i<0)return;clearTimeout(POP[i].t);POP.splice(i,1);popDraw()}
+function popClear(){POP.forEach(c=>clearTimeout(c.t));POP.length=0;popDraw()}
+T.event.listen('pop-action',({payload:a})=>{if(a.a=='ready'){if(popDraw.last&&POP.length)T.event.emitTo('pop','pop-state',popDraw.last).catch(()=>{});return}
+  const c=POP.find(x=>x.id==a.id);if(!c)return;if(a.a=='action'&&c.onAction){popHide(c.id);c.onAction()}else if(a.a=='close'||!c.onTap){popHide(c.id);c.onClose&&c.onClose()}else{popHide(c.id);c.onTap()}});
 // Hands-on welcome walkthrough (coach.js): you do each thing for real; the page is hidden while it runs.
 function startTour(){touring=true;closePanel(true);sync();const u0=(tab(cur)||{}).url||'',tor0=tabs.filter(t=>t.tor).length;
   const fin=()=>{touring=false;setPref('toured','1');closePanel(true);sync();draw()};
@@ -379,7 +396,8 @@ function draw(){
   if($('#home').style.display!='none')loadStats();
   railState();
 }
-async function openTab(v,o={}){closePanel(true);newPending=false;if(!o.background&&!o.quiet)maybeFloat(cur,null);
+async function openTab(v,o={}){if(o.tor&&!await torReady())return null;   // never fall back to a normal connection
+  closePanel(true);newPending=false;if(!o.background&&!o.quiet)maybeFloat(cur,null);
   const id=await inv('open_tab',{input:v,private:!!(o.priv||o.tor),tor:!!o.tor,space:spaceOf(o.ws||curWs())});tabs.push({id,url:'',priv:!!(o.priv||o.tor),tor:!!o.tor,ws:o.ws||curWs(),zoom:+pref('zoom')/100,last:Date.now()});
   if(pref('zoom')!='100')inv('set_zoom',{factor:+pref('zoom')/100,tab:id}).catch(()=>{});
   if(!o.background){cur=id}draw();layout();sync();if(!o.quiet)peek();return id}
@@ -387,7 +405,7 @@ async function wake(t){const id=await inv('open_tab',{input:t.url,private:t.priv
 function select(id){closePanel(true);const t=tab(id);if(!t)return;maybeFloat(cur,id);t.last=Date.now();if(t.sleeping){wake(t).then(nid=>{cur=nid;draw();sync()});return}if(t.ws!=curWs()){state.settings.ui.ws=t.ws;inv('set_setting',{key:'ui.ws',value:t.ws})}
   cur=id;if(bgMedia==id){bgMedia=null}npDraw();if(split==id||splitMore.includes(id)){split=null;splitMore=[];inv('set_split',{label:null})}inv('switch_tab',{label:id});draw();sync()}
 const closedStack=[];
-async function closeTab(id,quiet){if(bgMedia==id){bgMedia=null;npDraw()}if(floating==id){floating=null;await inv('float_close',{stop:true}).catch(()=>{})}{const c=tab(id);if(c&&c.url&&!c.priv){closedStack.push({url:c.url,ws:c.ws});if(closedStack.length>25)closedStack.shift();if(!quiet&&/^https?:/.test(c.url))setTimeout(()=>toast('Tab closed',['Undo · Ctrl+Shift+T',()=>shortcut('shift+t')]),0)}}const next=await inv('close_tab',{label:id});tabs=tabs.filter(t=>t.id!=id);delete counts[id];if(split==id)split=null;
+async function closeTab(id,quiet){if(bgMedia==id){bgMedia=null;npDraw()}if(floating==id){floating=null;await inv('float_close',{stop:true}).catch(()=>{})}{const c=tab(id);if(c&&c.url&&!c.priv){closedStack.push({url:c.url,ws:c.ws});if(closedStack.length>25)closedStack.shift();if(!quiet&&/^https?:/.test(c.url))setTimeout(()=>toast('Tab closed',['Undo · Ctrl+Shift+T',()=>shortcut('shift+t')]),0)}}const next=await inv('close_tab',{label:id});tabs=tabs.filter(t=>t.id!=id);delete counts[id];if(split==id){split=null;splitMore=[]}splitMore=splitMore.filter(x=>x!=id);
   const t=tab(next);cur=t&&t.ws==curWs()?next:(inWs().at(-1)?.id??null);if(cur&&cur!=next)inv('switch_tab',{label:cur});
   draw();layout();sync();saveSession();if(!quiet&&tabs.length)peek()}
 function cycle(d){const w=inWs();if(w.length<2)return;const i=w.findIndex(t=>t.id==cur);select(w[(i+d+w.length)%w.length].id);peek()}
@@ -426,7 +444,7 @@ async function renderSuggest(keep){
   const q=$('#bar').value.trim();if(!q)return;
   if(!keep){const looksUrl=/^\S+\.\S+$/.test(q)||/^https?:/.test(q);
     sugItems=[{kind:'go',title:looksUrl?'Go to '+q:'Search for “'+q+'”',url:q,icon:looksUrl?'→':'⌕'}];
-    const lq=q.toLowerCase();tabs.filter(t=>t.url.toLowerCase().includes(lq)).slice(0,3).forEach(t=>sugItems.push({kind:'tab',title:hostOf(t.url),url:t.url,id:t.id,icon:'⇥',note:'Switch to tab'}));
+    const lq=q.toLowerCase();tabs.filter(t=>(t.url+' '+(t.title||'')).toLowerCase().includes(lq)).slice(0,3).forEach(t=>sugItems.push({kind:'tab',title:t.title||hostOf(t.url),url:t.url,id:t.id,icon:'⇥',note:'Switch to tab'}));
     try{(await inv('suggest',{q})).forEach(x=>sugItems.push({kind:'url',title:x.title||hostOf(x.url),url:x.url,icon:x.kind=='bookmark'?'★':'↺',note:x.kind=='bookmark'?'Bookmark':'History'}))}catch(e){}
     sugSel=0;if($('#bar').value.trim()!==q||panel!='suggest')return}
   $('#panel').innerHTML=`<div class=res>${sugItems.map((x,i)=>`<button data-i=${i} class="${i==sugSel?'sel':''}"><i>${esc(x.icon||'•')}</i><span>${esc(x.title)}</span><small>${esc(x.note||'')}</small></button>`).join('')}</div>`;
@@ -441,7 +459,7 @@ $('#back').onclick=()=>inv('nav',{action:'back'});$('#fwd').onclick=()=>inv('nav
 $('#shield').onclick=e=>{e.preventDefault();if(hostOf(tab(cur)?.url))panel=='site'?closePanel():openPanel('site')};
 $('#read').onclick=()=>inv('page_action',{action:'reader'});
 $('#pick').onclick=()=>{inv('start_picker');toast('Click an element to block it · Esc to cancel')};
-$('#star').onclick=async()=>{const t=tab(cur);if(!t)return;try{await inv('bookmark_add',{title:hostOf(t.url),url:t.url});toast('Bookmarked');loadState()}catch(e){toast(String(e))}};
+$('#star').onclick=async()=>{const t=tab(cur);if(!t)return;try{await inv('bookmark_add',{title:t.title||hostOf(t.url),url:t.url});toast('Bookmarked');loadState()}catch(e){toast(String(e))}};
 $('#dls').onclick=()=>panel=='downloads'?closePanel():openPanel('downloads');
 $('#gear').onclick=()=>panel=='settings'?closePanel():openPanel('settings');
 // Mouse wheel / two-finger swipe over the tab bar flips through tabs.
@@ -475,7 +493,7 @@ const KEYS=[
   ['Hush','shift+h','Hub — show / hide the side panel',()=>dockTab?closeDock():openDock('murmur')],['Hush','shift+o','Open this page in Tor (onion)',()=>torTab()],
   ['Hush','shift+s','Screenshot the whole page',()=>{if(curT())snapshot(true)}],['Hush','shift+r','Read the page aloud',()=>{if(curT())listenToggle()}],
   ['Hush','shift+x','Panic — close private & Tor tabs, lock messages',()=>panic()],
-  ['Open','h','History',()=>panel=='history'?closePanel():openPanel('history')],['Open','j','Downloads',()=>$('#dls').click()],['Open','g','Game day',()=>panel=='gameday'?closePanel():openPanel('gameday')],['Open','l','Vault (passwords)',()=>panel=='vault'?closePanel():openPanel('vault')],
+  ['Open','h','History',()=>panel=='history'?closePanel():openPanel('history')],['Open','j','Downloads',()=>$('#dls').click()],['Open','shift+y','Game day',()=>panel=='gameday'?closePanel():openPanel('gameday')],['Open','shift+l','Vault (passwords)',()=>panel=='vault'?closePanel():openPanel('vault')],
   ['Open','shift+b','Bookmarks',()=>panel=='bookmarks'?closePanel():openPanel('bookmarks')],['Open',',','Settings',()=>$('#gear').click()],
   ['Open','/','Keyboard shortcuts',()=>panel=='keys'?closePanel():openPanel('keys')],
 ];
@@ -507,15 +525,19 @@ T.event.listen('groq-key',({payload:p})=>{toast('Checking your key through Tor�
 T.event.listen('favicon',({payload:p})=>HX.favSet(p.host,p.data));T.event.listen('popup-blocked',({payload:p})=>{HX.bump('pop');if(p.tab==cur)toast('Blocked a popup ad — you stayed on the page')});
 T.event.listen('tab-url',({payload:p})=>{const t=tab(p.tab);if(!t)return;t.url=p.url;
   // Always-through-Tor sites: a normal tab that lands on one is reopened as a Tor tab.
-  if(p.state=='started'&&!t.tor&&!t.priv&&/^https?:/.test(p.url)&&torSite(hostOf(p.url))){const id=t.id;openTab(p.url,{tor:true}).then(()=>closeTab(id,true));toast('Opened through Tor — you set this site to always use Tor');return}
+  if(p.state=='started'&&!t.tor&&/^https?:/.test(p.url)&&torSite(hostOf(p.url))){torMove(t,p.url);return}
   if(p.state=='finished'&&t.tor)HX.bump('tor');
   if(p.state=='finished'&&p.tab==cur){const n=HX.tabNote.get(p.url);if(n)toast(''+n.slice(0,90))}
-  if(p.state=='finished'){if(!t.priv)inv('history_add',{url:p.url,title:hostOf(p.url).replace(/^www\./,'')}).catch(()=>{});if(!t.priv&&!t.tor&&p.tab==cur)HXBR.seen(p.url,brainA());if(p.tab==cur)try{HM.api.togetherNav(p.url)}catch(e){}saveSession()}
+  if(p.state=='finished'){if(!t.priv){const u=p.url;setTimeout(()=>{const x=tab(p.tab);inv('history_add',{url:u,title:(x&&x.url==u&&x.title)||hostOf(u).replace(/^www\./,'')}).catch(()=>{})},1200)}if(!t.priv&&!t.tor&&p.tab==cur)HXBR.seen(p.url,brainA());if(p.tab==cur)try{HM.api.togetherNav(p.url)}catch(e){}saveSession()}
   if(p.tab==cur)$('#load').classList.toggle('on',p.state=='started');draw()});
+// "Always open through Tor": Rust stops the request before it leaves this PC, then the page opens in a Tor tab instead.
+let torMoving='';async function torMove(t,url){if(torMoving==url)return;torMoving=url;setTimeout(()=>torMoving='',4000);
+  const fresh=t&&(!t.url||torSite(hostOf(t.url)));const id=await openTab(url,{tor:true,ws:t&&t.ws});if(id){if(fresh)closeTab(t.id,true);toast('Opened through Tor — you set this site to always use Tor')}}
+T.event.listen('tor-needed',async({payload:p})=>{$('#load').classList.remove('on');if(peeking)await peekClose();torMove(tab(p.tab),p.url)});
 T.event.listen('focus-blocked',({payload:p})=>{if(p.tab==cur){$('#load').classList.remove('on');toast('Focus mode: '+hostOf(p.url).replace(/^www\./,'')+' is paused — Ctrl+K → Focus mode to end')}});
 // Memory saver: background tabs you haven't opened for a while are closed in the background and reload when you click them.
 setInterval(async()=>{const m=+pref('memory_saver');if(!m)return;const cutoff=Date.now()-m*60000;
-  for(const t of tabs)if(t.id!=cur&&t.id!=split&&!t.sleeping&&!t.awake&&!t.audio&&(t.last||Date.now())<cutoff&&t.url){t.sleeping=true;await inv('close_tab',{label:t.id}).catch(()=>{});draw()}},60000);
+  for(const t of tabs)if(t.id!=cur&&t.id!=split&&!splitMore.includes(t.id)&&!t.sleeping&&!t.awake&&!t.audio&&(t.last||Date.now())<cutoff&&t.url){t.sleeping=true;await inv('close_tab',{label:t.id}).catch(()=>{});draw()}},60000);
 const seenBlk={};
 T.event.listen('blocked',({payload:p})=>{const prev=seenBlk[p.tab]||0,d=p.count>=prev?p.count-prev:p.count;seenBlk[p.tab]=p.count;const t=tab(p.tab);if(t&&!t.priv&&d>0)HX.siteHit(hostOf(t.url).replace(/^www\./,''),d);counts[p.tab]=p.count;if(p.tab==cur)draw()});
 T.event.listen('https-failed',({payload:p})=>{if(p.tab==cur){$('#load').classList.remove('on');toast(hostOf(p.url)+' has no secure version')}});
@@ -554,9 +576,20 @@ const RENDER={devices:()=>{const p=$('#panel'),o=HX.otherDevices();p.innerHTML=`
     const m={cmd:'pal',tabs:null,site:'site',settings:'settings',split:null,msgs:'msg',echo:'echo',reading:'reading',gest:'gest',tor:'torinfo',assistant:null}[a];if(a=='assistant'){openDock('ai');return}
     if(m)openPanel(m);else toast(a=='split'?'Shift-click a tab in the side bar to split with it':'Your tabs are in the side bar')}})},
   tour:()=>{closePanel(true);setTimeout(startTour,50)},
-  more:()=>{const p=$('#panel'),h=tbHidden(),t=tab(cur);p.innerHTML=`<h2>Tools ${closeBtn}</h2><div class=tools>${TB.filter(([id])=>id!='back'&&id!='fwd'&&id!='reload').map(([id,l])=>`<button class=tool data-t=${id} ${!t&&!['msgb','echob','dls','onion'].includes(id)?'disabled':''}>${$('#'+id).innerHTML.replace(/<b[^>]*class=[^>]*badge[^>]*>.*?<\/b>/g,'')}<span>${l}</span>${h.has(id)?'':'<em>in toolbar</em>'}</button>`).join('')}</div>
-    <p style="color:var(--mute);margin-top:14px">Choose what shows next to the address bar in <a href=# id=tb-set>Settings › Toolbar</a>.</p>`;
-    p.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{closePanel();$('#'+b.dataset.t).click()});$('#tb-set').onclick=e=>{e.preventDefault();openPanel('settings');setTimeout(()=>$('#s-tb')?.scrollIntoView({block:'center'}),50)};wire(p)},
+  more:()=>{const p=$('#panel'),t=tab(cur),web=!!(t&&t.ws==curWs()&&/^https?:/.test(t.url||'')),go=n=>()=>openPanel(n),click=id=>()=>{closePanel();$('#'+id).click()},
+      act=(a,arg)=>()=>{closePanel();inv('page_action',{action:a,arg}).catch(e=>toast(String(e)))},no={dis:!web},marked=web&&state.bookmarks.some(b=>b.url==t.url&&b.folder!='reading');let um=0,ue=0;try{um=HM.unread();ue=EC.unread()}catch(e){}
+    p.innerHTML=`<h2>Menu ${closeBtn}</h2><div id=mbox></div><p style="color:var(--mute);margin-top:16px;font-size:12.5px">Choose what shows next to the address bar in <a href=# id=tb-set>Settings › Toolbar</a>. Ctrl+K finds everything by name.</p>`;
+    HX.menu($('#mbox'),[
+      web&&['This page',[['star',marked?'Bookmarked':'Bookmark','Ctrl+D',click('star'),{dis:!web,on:marked}],['later','Read later','',async()=>{await inv('bookmark_add',{title:t.title||hostOf(t.url),url:t.url,folder:'reading'});await loadState();closePanel();toast('Added to reading list')},no],
+        ['reader','Reader view','Ctrl+E',act('reader'),no],['find','Find in page','Ctrl+F',()=>{closePanel();findMode(true)},no],['listen',listening?'Stop reading':'Read aloud','Ctrl+Shift+R',()=>{closePanel();listenToggle()},no],['ai','Summarize','With '+HX.aiName(),()=>runAction('summarize'),no],
+        ['shot','Screenshot','Whole page',()=>{closePanel();snapshot(true)},no],['pdf','Print / PDF','Ctrl+P',act('print'),no],['boost','Boosts','Restyle this site',go('boost'),no],['block','Block element','Click to remove',click('pick'),no],
+        ['split',split?'Close split view':'Split view','Ctrl+\\',()=>{closePanel();shortcut('\\')},{dis:!web&&!split}],['dev','Send to phone','Through Murmur',()=>{closePanel();if(t.priv)return toast('Open a normal (non-private) page first');HX.syncSendTab(t.url,t.title)},no]]],
+      ['Your stuff',[['star','Bookmarks','Ctrl+Shift+B',go('bookmarks')],['hist','History','Ctrl+H',go('history')],['dl','Downloads','Ctrl+J',go('downloads'),{n:HX.dl.active()}],['later','Reading list',state.bookmarks.filter(b=>b.folder=='reading').length+' saved',go('reading')],
+        ['vault','Vault','Passwords · Ctrl+Shift+L',go('vault')],['brain','Memory','Search what you’ve read',go('memory')],['ws','Workspaces',curWs(),go('ws')],['arch','Archived tabs','',go('archive')],['dev','On my phone','Tabs open there',go('devices')],['watch','Change watch','Price & text alerts',go('watch')]]],
+      ['Private',[['tor','New Tor tab','Ctrl+Shift+O',()=>{closePanel();torTab(true)}],['priv','New private tab','Ctrl+Shift+N',()=>{closePanel();newTab(true)}],web&&['check','Privacy check','Grade this site',go('policy')],['shield','Privacy report','Blocked this week',go('privacy')],['focus','Focus mode',focusLeft()>0?'On':'Pause distractions',go('focus')],['block','Panic','Ctrl+Shift+X',()=>panic()]]],
+      ['Hush',[['msg','Murmur','Messages & calls',()=>{closePanel();openDock('murmur')},{n:um}],['echo','Echo','Friends’ posts',()=>{closePanel();openDock('echo')},{n:ue}],['ai',HX.aiName(),'Your assistant',()=>{closePanel();openDock('ai')}],['game','Game day','Scores & picks',go('gameday')]]],
+      ['More',[['set','Settings','Ctrl+,',go('settings')],['ext','Extensions','',go('ext')],['keys','Shortcuts','Ctrl+/',go('keys')],['guide','Guide','Every feature',go('guide')],['report','Report a problem','',go('report')],['about','About & updates','',go('about')]]]]);
+    $('#tb-set').onclick=e=>{e.preventDefault();openPanel('settings');setTimeout(()=>$('#s-tb')?.scrollIntoView({block:'center'}),50)};wire(p)},
   echo:()=>{const p=$('#panel');p.classList.add('msgp');p.innerHTML='<div id=hmx></div>';EC.open($('#hmx'))},
   msg:()=>{const p=$('#panel');p.classList.add('msgp');p.innerHTML='<div id=hmx></div>';HM.open($('#hmx'))},
   torinfo:()=>{const p=$('#panel');p.innerHTML=`<h2>What is Tor? ${closeBtn}</h2>`+HX.TOR_INFO+`<p style="margin-top:14px"><button class=btn id=ti-go>Open a Tor tab</button></p>`;wire(p);$('#ti-go').onclick=()=>{closePanel();torTab(true)}},
@@ -587,7 +620,7 @@ T.event.listen('screenshot',({payload:p})=>{if(typeof p.data!='string'||!p.data.
 // ---------- Tor tabs: routed through Hush's built-in Tor; their own private profile ----------
 async function torReady(){const s=await inv('tor_state');if(s.on)return true;toast('Connecting to Tor… (first time can take ~20 s)');$('#onion').classList.add('on');
   try{await inv('tor_start');toast('Connected to Tor');return true}catch(e){$('#onion').classList.remove('on');toast(String(e));return false}}
-async function torTab(blank){const t=tab(cur);if(!await torReady())return;
+async function torTab(blank){const t=tab(cur);
   const u=!blank&&t&&!t.tor&&/^https?:/.test(t.url)?t.url:'https://duckduckgo.com/';await openTab(u,{tor:true})}
 async function newIdentity(){try{await inv('tor_new_identity');
   if(tab(cur)?.tor)inv('nav',{action:'reload'});toast('New identity — fresh Tor circuits')}catch(e){toast(String(e))}}
@@ -614,7 +647,7 @@ function runAction(id){const t=tab(cur);const A={memory:()=>openPanel('memory'),
 T.event.listen('gesture',({payload:p})=>{if(p.tab&&p.tab!=cur)return;HX.gesture(p)});
 T.event.listen('watch-pick',({payload:p})=>{if(!p.url)return;HX.watchAdd({url:p.url,sel:p.sel,text:p.text});toast('Watching “'+(p.text||'').slice(0,40)+'” — Settings › Change watch');openPanel('watch')});
 setInterval(()=>{HX.destructSweep(tabs,id=>closeTab(id,true));railState()},20000);
-HX.dl.drop({pos:{top:'calc(var(--bar-h,46px) + 10px)',right:'16px'},suppress:()=>panel=='downloads',onAll:()=>openPanel('downloads')});setInterval(()=>HX.watchSweep(),5*60000);setTimeout(()=>HX.watchSweep(),20000);
+HX.dl.drop({pos:{top:'calc(var(--bar-h,46px) + 10px)',right:'16px'},suppress:()=>panel=='downloads',onAll:()=>openPanel('downloads'),over:c=>{if(!c){popHide('dl');return false}if(!overPage())return false;pop({id:'dl',...c});return true}});setInterval(()=>HX.watchSweep(),5*60000);setTimeout(()=>HX.watchSweep(),20000);
 // ---------- Floating video: leave a tab that's playing and it keeps playing in a small player you can drag and resize ----------
 let floating=null;
 // Diagnostics (Ctrl+K → Diagnostics): recent internal events, to help track down problems.
@@ -639,7 +672,7 @@ T.event.listen('float-action',({payload:p})=>{if(p.a=='open'){floating=null;sele
   else if(p.a=='moved')setPref('float_pos',[p.x,p.y,p.w].map(Math.round).join(','))});
 // ---------- Hush Messenger ----------
 const HM=HushMsg({ai:{ready:()=>HX.ai.status()=='ready',ask:(p,on)=>HX.ai.ask(p,on,200)},inv,secret:{get:n=>inv('secret_get',{name:n}),set:(n,v)=>inv('secret_set',{name:n,value:v}),del:n=>inv('secret_del',{name:n})},invRaw:(c,d,h)=>T.core.invoke(c,d,{headers:h}),listen:(e,f)=>T.event.listen(e,f),toast,mobile:false,open:u=>{closePanel();openTab(u)},page:()=>{const t=tab(cur);return t&&/^https?:/.test(t.url)&&!t.priv?{url:t.url}:null},
-  banner:m=>msgBanner(m),badge:n=>{for(const id of ['#msgcnt','#dmc']){$(id).textContent=n>99?'99+':n;$(id).style.display=n?'grid':'none'}},qr:s=>{try{return hushQR.svg(s)}catch(e){return ''}},close:()=>{closePanel();closeDock()},
+  banner:m=>msgBanner(m),calling:on=>{calling=on;sync();if(on)inv('attention').catch(()=>{})},badge:n=>{for(const id of ['#msgcnt','#dmc']){$(id).textContent=n>99?'99+':n;$(id).style.display=n?'grid':'none'}},qr:s=>{try{return hushQR.svg(s)}catch(e){return ''}},close:()=>{closePanel();closeDock()},
   media:(a,v)=>inv('page_action',{action:'media-'+a,arg:v==null?undefined:String(v)}).catch(()=>{}),
   scrollGet:async()=>parseFloat(await inv('page_query',{q:'scroll'})),scroll:f=>inv('page_action',{action:'scroll-frac',arg:String(f)}).catch(()=>{}),
   togetherBar:(st,cb)=>{const e=$('#tog');if(!st){e.classList.remove('on');e.textContent='';return}e.innerHTML='';const t=document.createElement('span');t.textContent=st.title;e.append(t);
@@ -671,32 +704,36 @@ $('#dockr').onpointerdown=e=>{e.preventDefault();const x0=e.clientX,w0=+pref('do
 $('#msgb').onclick=()=>toggleDock('murmur');
 // Murmur banner (top right): the newest message; click opens that chat. The taskbar button flashes when Hush isn't in front.
 let bnT=0,bnKey=null,bnN=0;
-function msgBanner(m){const el=$('#msgbn');bnN=(bnKey===m.key&&el.classList.contains('on'))?bnN+1:1;bnKey=m.key;
+const bnOpen=()=>{if(dockTab!=='murmur')toggleDock('murmur');setTimeout(()=>{try{HM.api.openChat&&HM.api.openChat(bnKey)}catch(e){}},250)};
+function msgBanner(m){inv('attention').catch(()=>{});if(overPage()){bnKey=m.key;pop({id:'msg',title:m.name,text:m.text,ini:m.ini||'?',color:m.color,ms:7000,onTap:bnOpen});return}
+  const el=$('#msgbn');bnN=(bnKey===m.key&&el.classList.contains('on'))?bnN+1:1;bnKey=m.key;
   el.innerHTML=`<i style="background:${m.color}">${esc(m.ini||'?')}</i><div><b>${esc(m.name)}</b><span>${esc(m.text)}</span></div>${bnN>1?`<em>+${bnN-1}</em>`:''}`;
-  el.classList.add('on');clearTimeout(bnT);bnT=setTimeout(()=>el.classList.remove('on'),7000);inv('attention').catch(()=>{})}
-$('#msgbn').onclick=()=>{$('#msgbn').classList.remove('on');if(dockTab!=='murmur')toggleDock('murmur');setTimeout(()=>{try{HM.api.openChat&&HM.api.openChat(bnKey)}catch(e){}},250)};
+  el.classList.add('on');clearTimeout(bnT);bnT=setTimeout(()=>el.classList.remove('on'),7000)}
+$('#msgbn').onclick=()=>{$('#msgbn').classList.remove('on');bnOpen()};
 
 $('#aib').onclick=()=>toggleDock('ai');
 const aiBtn=()=>{try{const n=HX.aiName(),i=(n.trim()[0]||'A').toUpperCase();document.querySelectorAll('.ai-av').forEach(e=>e.textContent=i);$('#aib').title=n+' — AI assistant (Ctrl+Shift+A)'}catch(e){}};addEventListener('hush-ai-name',aiBtn);setTimeout(aiBtn,0);setTimeout(()=>HM.boot(),1500);
 const EC=HushEcho({M:HM.api,toast,mobile:false,page:()=>{const t=tab(cur);return t&&/^https?:/.test(t.url)&&!t.priv?{url:t.url}:null},open:u=>{closePanel();openTab(u)},close:()=>{closePanel();closeDock()},openMurmur:pk=>{closePanel(true);closeDock();openDock('murmur');if(pk)setTimeout(()=>HM.api.openChat(pk),300)},
   badge:n=>{for(const id of ['#echocnt','#dec']){$(id).textContent=n>99?'99+':n;$(id).style.display=n?'grid':'none'}}});
 $('#echob').onclick=()=>toggleDock('echo');setTimeout(()=>{EC.boot();setInterval(noteDraw,4000)},3000);setTimeout(()=>HX.ai.start(),6000);
-let peeking=false;
 function peekUI(u){$('#peekbar').classList.toggle('on',peeking);if(peeking){$('#bar').value=u||'';toast('Peeking — Esc to close')}else draw()}
 async function peekClose(){peeking=false;await inv('peek_close').catch(()=>{});peekUI()}
 $('#pk-close').onclick=peekClose;
 $('#pk-open').onclick=async()=>{const u=$('#bar').value;const id=await inv('peek_expand').catch(()=>null);peeking=false;peekUI();
-  if(id){tabs.push({id,url:u,priv:false,ws:curWs(),zoom:1,last:Date.now()});cur=id;inv('switch_tab',{label:id});draw();layout();sync();saveSession()}};
-T.event.listen('peek-request',async({payload:p})=>{if(p.mode=='tab'){await openTab(p.url,{background:true,quiet:true});toast('Opened in a background tab');return}
-  closePanel(true);try{await inv('peek_open',{url:p.url});peeking=true;peekUI(p.url)}catch(e){toast(String(e))}});
+  if(id){tabs.push({id,url:u,priv:!!peekFrom.priv,tor:!!peekFrom.tor,ws:curWs(),zoom:1,last:Date.now()});cur=id;inv('switch_tab',{label:id});draw();layout();sync();saveSession()}};
+// A link opened from a private or Tor tab stays private / inside Tor.
+let peekFrom={};
+T.event.listen('peek-request',async({payload:p})=>{const s=tab(p.tab)||{},as={priv:!!s.priv&&!s.tor,tor:!!s.tor};
+  if(p.mode=='tab'){if(await openTab(p.url,{background:true,quiet:true,...as,ws:s.ws}))toast(s.tor?'Opened in a background Tor tab':s.priv?'Opened in a private background tab':'Opened in a background tab');return}
+  closePanel(true);try{await inv('peek_open',{url:p.url,private:as.priv,tor:as.tor});peekFrom={priv:!!s.priv,tor:!!s.tor};peeking=true;peekUI(p.url)}catch(e){toast(String(e))}});
 // Auto-archive: tabs you haven't opened in a while are closed and kept in Archived tabs (Ctrl+K → Archived tabs).
-setInterval(()=>HX.archiveSweep(tabs,cur,id=>{if(id!=split)closeTab(id,true)}),5*60000);
+setInterval(()=>HX.archiveSweep(tabs,cur,id=>{if(id!=split&&!splitMore.includes(id))closeTab(id,true)}),5*60000);
 function openPanel(name){const was=panel;panel=name;sync();
   if(name!='suggest')$('#panel').classList.toggle('pal',name=='pal'||name=='ws');else $('#panel').classList.add('pal');
   $('#panel').hidden=false;$('#home').style.display='none';RENDER[name]();draw();if(was!=name)$('#page').scrollTop=0}
 function closePanel(silent){if(!panel)return;if(panel=='msg'){HM.close();$('#panel').classList.remove('msgp')}if(panel=='echo'){EC.close();$('#panel').classList.remove('msgp')}panel=null;$('#panel').textContent='';$('#panel').classList.remove('pal');sync();if(!silent)draw()}
 const closeBtn='<button class=btn data-close>Done</button>';
-function wire(root){root.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>closePanel())}
+function wire(root){HX.a11y(root);root.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>closePanel())}
 
 function renderDownloads(){
   const p=$('#panel');p.innerHTML=`<h2>Downloads ${closeBtn}</h2><div id=dlbox></div>`;HX.dl.list($('#dlbox'),{title:false});
@@ -733,7 +770,7 @@ const ACTIONS=()=>withKeys([
   ['Find in page','Ctrl+F',()=>{closePanel();tab(cur)&&findMode(true)}],['Reader view','Ctrl+E',()=>{closePanel();tab(cur)&&inv('page_action',{action:'reader'})}],
   ['Split view with last tab','Ctrl+\\',()=>{closePanel();shortcut('\\')}],['Site settings & QR code','',()=>tab(cur)&&openPanel('site')],
   ['Toggle dark mode for websites','',async()=>{await setPref('force_dark',pref('force_dark')=='true'?'false':'true');applyDarkNow();closePanel()}],
-  ['Read later','',async()=>{const t=tab(cur);if(!t)return;await inv('bookmark_add',{title:hostOf(t.url),url:t.url,folder:'reading'});await loadState();closePanel();toast('Added to reading list')}],
+  ['Read later','',async()=>{const t=tab(cur);if(!t)return;await inv('bookmark_add',{title:t.title||hostOf(t.url),url:t.url,folder:'reading'});await loadState();closePanel();toast('Added to reading list')}],
   ['Send this page to my phone','Encrypted, through Murmur (link your phone once)',()=>{const t=tab(cur);if(!t||t.priv||!/^https?:/.test(t.url))return toast('Open a normal (non-private) page first');closePanel();HX.syncSendTab(t.url,t.title)}],['Reading list','',()=>openPanel('reading')],['Hush guide & tutorial','Every feature, step by step',()=>openPanel('guide')],['Report a problem','Goes straight to the developer',()=>openPanel('report')],['Take the tour','',()=>openPanel('tour')],['Self-destruct this tab','',()=>cur&&destructMenu(cur)],['Change watch','',()=>openPanel('watch')],['Gestures & quick wheel','',()=>openPanel('gest')],['Diagnostics','',()=>openPanel('diag')],['New Tor tab','Ctrl+Shift+O',()=>{closePanel();torTab(true)}],['Murmur — private messages','Ctrl+Shift+M',()=>openPanel('msg')],['Echo — social','Ctrl+Shift+E',()=>openPanel('echo')],['What is Tor?','',()=>openPanel('torinfo')],['New Tor identity','',()=>{closePanel();newIdentity()}],['Listen to this page','Ctrl+Shift+R',()=>{closePanel();tab(cur)&&listenToggle()}],['Boosts for this site','Ctrl+Shift+A',()=>tab(cur)&&openPanel('boost')],['Screenshot — whole page','Ctrl+Shift+S',()=>{closePanel();tab(cur)&&snapshot(true)}],['Screenshot — visible area','',()=>{closePanel();tab(cur)&&snapshot(false)}],['Archived tabs','',()=>openPanel('archive')],['Customize start page','',()=>{closePanel();renderHome()}],['Save page as PDF / print','Ctrl+P',()=>{closePanel();tab(cur)&&inv('page_action',{action:'print'})}],
   ['Bookmarks','Ctrl+Shift+B',()=>openPanel('bookmarks')],['Reopen closed tab','Ctrl+Shift+T',()=>{closePanel();shortcut('shift+t')}],
   ['Mute / unmute tab','Ctrl+M',()=>{closePanel();shortcut('m')}],['Full screen','F11',()=>{closePanel();shortcut('f11')}],
@@ -751,20 +788,20 @@ function renderPalette(){
     else if(e.key=='Enter'&&palItems[palSel]){e.preventDefault();runItem(palItems[palSel])}else if(e.key=='Escape')closePanel()};
   fillPalette('');
 }
-async function fillPalette(q){const lq=q.toLowerCase().trim(),m=s=>!lq||s.toLowerCase().includes(lq);
-  let items=ACTIONS().filter(a=>m(a[0])).map(a=>({kind:'run',title:a[0],note:a[1],icon:'',run:a[2]}));
+async function fillPalette(q){const lq=q.toLowerCase().trim(),W=lq.split(/\s+/),m=s=>!lq||W.every(w=>s.toLowerCase().includes(w));
+  let items=ACTIONS().filter(a=>m(a[0]+' '+a[1])).sort((a,b)=>lq?(b[0].toLowerCase().startsWith(lq)-a[0].toLowerCase().startsWith(lq))||(m(b[0])-m(a[0])):0).map(a=>({kind:'run',title:a[0],note:a[1],icon:'',run:a[2]}));
   if(lq)try{HM.api.chatList().filter(c=>m(c.name)).slice(0,5).forEach(c=>items.push({kind:'run',title:c.name,note:'Murmur chat',icon:'',run:()=>{closePanel();openDock('murmur');setTimeout(()=>HM.api.openChat(c.key),300)}}))}catch(e){}
-  tabs.filter(t=>m(t.url)).forEach(t=>items.push({kind:'tab',id:t.id,title:hostOf(t.url)||'New tab',note:(t.ws!=curWs()?t.ws+' · ':'')+'Tab',icon:'⇥'}));
+  tabs.filter(t=>m(t.url+' '+(t.title||''))).forEach(t=>items.push({kind:'tab',id:t.id,title:t.title||hostOf(t.url)||'New tab',note:(t.ws!=curWs()?t.ws+' · ':'')+'Tab',icon:'⇥'}));
   if(lq){try{(await inv('suggest',{q:lq})).forEach(x=>items.push({kind:'url',url:x.url,title:x.title||hostOf(x.url),note:x.kind=='bookmark'?'Bookmark':'History',icon:x.kind=='bookmark'?'★':'↺'}))}catch(e){}
     items.push({kind:'go',url:q,title:(/^\S+\.\S+$/.test(q)?'Go to ':'Search for ')+q,icon:'→'})}
-  if(($('#palq')?.value||'').toLowerCase().trim()!==lq)return;palItems=items.slice(0,14);paintPalette()}
+  if(($('#palq')?.value||'').toLowerCase().trim()!==lq)return;palItems=items.length>14&&lq?[...items.slice(0,13),items.at(-1)]:items.slice(0,14);paintPalette()}
 function paintPalette(){const r=$('#palr');if(!r)return;
   r.innerHTML=palItems.map((x,i)=>`<button data-i=${i} class="${i==palSel?'sel':''}"><i>${esc(x.icon)}</i><span>${esc(x.title)}</span>${noteHTML(x.note)}</button>`).join('');
   r.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>runItem(palItems[b.dataset.i]))}
 
 function renderWs(){const p=$('#panel');
   p.innerHTML=`<h2>Workspaces ${closeBtn}</h2><p style="color:var(--mute);margin:-8px 0 14px">Separate sets of tabs — like “Work” and “Personal”.</p>
-  ${wsList().map(w=>`<div class=row><div><b><span class=wsdot style="--c:${wsColor(w)||'transparent'}"></span>${esc(w)}</b><span class=wscol>${WS_COLORS.map(c=>`<button data-col="${c}" data-w="${esc(w)}" class="${(wsColor(w)||'')==c?'on':''}" style="--c:${c||'transparent'}" title="${c?'Color':'No color'}"></button>`).join('')}</span><small>${tabs.filter(t=>t.ws==w).length} tabs${w==curWs()?' · current':''}</small></div>
+  ${wsList().map(w=>`<div class=row><div><b><span class=wsdot style="--c:${wsColor(w)||'transparent'}"></span>${esc(w)}</b><span class=wscol>${WS_COLORS.map(c=>`<button data-col="${c}" data-w="${esc(w)}" class="${(wsColor(w)||'')==c?'on':''}" style="--c:${c||'transparent'}" title="${c?'Color':'No color'}"></button>`).join('')}</span><small>${(n=>n+(n==1?' tab':' tabs'))(tabs.filter(t=>t.ws==w).length)}${w==curWs()?' · current':''}</small></div>
     <div class=acts style="display:flex;gap:6px"><button class="btn${sepWs(w)?' on':''}" data-sep="${esc(w)}" title="Keep this workspace's sign-ins, cookies and storage separate">${sepWs(w)?'Own sign-ins':'Shared sign-ins'}</button>${w!=curWs()?`<button class=btn data-go="${esc(w)}">Switch</button>`:''}${wsList().length>1?`<button class=btn data-rm="${esc(w)}">Remove</button>`:''}</div></div>`).join('')}
   <div class=row><input class=txt id=wsname placeholder="New workspace name" style="margin:0"><button class=btn id=wsadd>Add</button></div>
   <h3>Saved sessions</h3>
@@ -799,13 +836,13 @@ function renderBookmarks(){const p=$('#panel'),list=state.bookmarks.filter(b=>b.
   p.innerHTML=`<h2>Bookmarks ${closeBtn}</h2><input class=txt id=bm-q placeholder="Search bookmarks" style="margin:0 0 10px"><div id=bm-l></div>`;
   const paint=q=>{q=(q||'').toLowerCase();$('#bm-l').innerHTML=list.filter(b=>!q||(b.title+b.url).toLowerCase().includes(q)).map(b=>`<div class=row><i style="${HX.favStyle(b.url)};width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font:700 14px system-ui;font-style:normal;flex:none;margin-right:10px;border:1px solid transparent">${esc((hostOf(b.url).replace(/^www\./,'')[0]||'?').toUpperCase())}</i><div style="cursor:pointer;flex:1;min-width:0" data-u="${esc(b.url)}"><b>${esc(b.title||hostOf(b.url))}</b><small>${esc(b.url)}</small></div><button class=btn data-rm="${esc(b.url)}">Remove</button></div>`).join('')||'<div class=empty>No bookmarks yet. Ctrl+D saves the page you’re on.</div>';
     $('#bm-l').querySelectorAll('[data-u]').forEach(r=>r.onclick=()=>openTab(r.dataset.u));
-    $('#bm-l').querySelectorAll('[data-rm]').forEach(b=>b.onclick=async()=>{await inv('bookmark_remove',{url:b.dataset.rm});await loadState();renderBookmarks()})};
+    $('#bm-l').querySelectorAll('[data-rm]').forEach(b=>b.onclick=async()=>{await inv('bookmark_remove',{url:b.dataset.rm,reading:false});await loadState();renderBookmarks()})};
   paint('');$('#bm-q').oninput=e=>paint(e.target.value);$('#bm-q').focus();wire(p)}
 function renderReading(){const p=$('#panel'),list=state.bookmarks.filter(b=>b.folder=='reading');
   p.innerHTML=`<h2>Reading list ${closeBtn}</h2>`+(list.length?list.map(b=>`<div class=row><div style="cursor:pointer;flex:1" data-u="${esc(b.url)}"><b>${esc(b.title||hostOf(b.url))}</b><small>${esc(b.url)}</small></div><button class=btn data-rm="${esc(b.url)}">Done</button></div>`).join('')
     :'<div class=empty>Nothing saved yet. Ctrl+K → “Read later” adds the page you’re on.<br>Ctrl+P saves a page as PDF for offline reading.</div>');
   p.querySelectorAll('[data-u]').forEach(r=>r.onclick=()=>openTab(r.dataset.u));
-  p.querySelectorAll('[data-rm]').forEach(b=>b.onclick=async()=>{await inv('bookmark_remove',{url:b.dataset.rm});await loadState();renderReading()});wire(p)}
+  p.querySelectorAll('[data-rm]').forEach(b=>b.onclick=async()=>{await inv('bookmark_remove',{url:b.dataset.rm,reading:true});await loadState();renderReading()});wire(p)}
 function focusLeft(){return Math.max(0,+pref('focus_until')-Date.now()/1000)}
 function renderFocus(){const p=$('#panel'),left=focusLeft(),sites=pref('focus_sites').split(',').map(x=>x.trim()).filter(Boolean);
   p.innerHTML=`<h2>Focus mode ${closeBtn}</h2>`+(left>0?row('Focus is on',Math.ceil(left/60)+' minutes left · '+sites.length+' sites paused','<button class=btn id=f-end>End now</button>')
@@ -820,11 +857,6 @@ function renderSend(){const p=$('#panel'),r=HX.syncLink(tabs);
   p.innerHTML=`<h2>Sync to phone ${closeBtn}</h2><p style="color:var(--mute);margin:-8px 0 14px">Scan with your phone’s camera and tap the link. Hush on your phone asks before adding anything. It goes straight from this screen to your phone — no account, no server.</p>
     <div class=qr style="width:280px;height:280px">${hushQR.svg(r.link)}</div>
     <p style="color:var(--mute);margin-top:12px;text-align:center">${r.tabs} of ${r.totalTabs} open tabs · ${r.bookmarks} of ${r.totalBookmarks} bookmarks · ${r.settings} settings${r.tabs<r.totalTabs||r.bookmarks<r.totalBookmarks?' (that’s what fits in one code)':''}</p>`;wire(p)}
-function renderSendOld(){const p=$('#panel'),all=state.bookmarks.filter(b=>/^https?:/.test(b.url));let n=all.length,link='';
-  const mk=k=>'hush://import#'+btoa(unescape(encodeURIComponent(JSON.stringify({b:all.slice(0,k).map(b=>[b.title.slice(0,40),b.url,b.folder||''])})))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-  while(n>0&&(link=mk(n)).length>2200)n--;
-  p.innerHTML=`<h2>Send to phone ${closeBtn}</h2>`+(n?`<p style="color:var(--mute);margin:-8px 0 14px">Point your phone’s camera at this code and tap the link — Hush on your phone asks before adding ${n} bookmark${n>1?'s':''}${n<all.length?` (the first ${n} of ${all.length} fit in one code)`:''}.</p>
-    <div class=qr style="width:260px;height:260px">${hushQR.svg(link)}</div>`:'<div class=empty>No bookmarks to send yet.</div>');wire(p)}
 async function renderAbout(){const p=$('#panel');let info={build:'dev',platform:''};try{info=await inv('app_info')}catch(e){}
   p.innerHTML=`<h2>About Hush ${closeBtn}</h2><div style="text-align:center;margin-bottom:14px"><div style="font:300 48px/1 ui-serif,'Times New Roman',Georgia,serif">hush.</div><small style="color:var(--mute)">Build ${esc(info.build)} · ${esc(info.platform)}</small></div>
   ${row('Updates','<span id=a-up>Check GitHub for a newer build</span>','<button class=btn id=a-chk>Check</button>')}
@@ -872,7 +904,7 @@ function renderSite(){const t=tab(cur),p=$('#panel');if(!t)return closePanel();c
   <h3>Open on your phone</h3><div class=qr>${(()=>{try{return hushQR.svg(t.url)}catch(e){return ''}})()}</div>
   <p style="color:var(--mute);text-align:center;font-size:12px;margin-top:8px">Scan with your phone’s camera</p>`;
   $('#st-note').oninput=e=>HX.tabNote.set(t.url,e.target.value);
-  $('#st-tor').onclick=async()=>{await toggleList('tor_sites',siteKey(h));renderSite();if(torSite(h)&&!t.tor){const id=t.id;await openTab(t.url,{tor:true});closeTab(id,true)}};
+  $('#st-tor').onclick=async()=>{await toggleList('tor_sites',siteKey(h));renderSite();if(torSite(h)&&!t.tor){const id=t.id;if(await openTab(t.url,{tor:true}))closeTab(id,true)}};
   if($('#st-js'))$('#st-js').onclick=async()=>{await toggleList('js_allow',siteKey(h));inv('nav',{action:'reload'}).catch(()=>{});renderSite()};
   $('#st-shield').onclick=async()=>{await inv('toggle_shield',{host:h});off?allow.delete(h):allow.add(h);inv('nav',{action:'reload'});renderSite();draw()};
   if($('#st-fp'))$('#st-fp').onclick=async()=>{const site=siteKey(h),list=pref('fp_off').split(',').filter(Boolean);
@@ -928,7 +960,7 @@ function renderSettings(){
       .map(([v,l])=>`<option value=${v} ${s.search==v?'selected':''}>${l}</option>`).join('')}</select>`)}
   ${s.search=='custom'?`<input class=txt id=s-custom placeholder="https://example.com/search?q=%s" value="${esc(s.custom_search)}">`:''}
   ${row('Search shortcuts','<kbd>!w</kbd> Wikipedia · <kbd>!yt</kbd> YouTube · <kbd>!a</kbd> Amazon · <kbd>!gh</kbd> GitHub · <kbd>!r</kbd> Reddit · <kbd>!m</kbd> maps · <kbd>!i</kbd> images'+(pref('bangs')?' · yours: '+esc(pref('bangs').split('|').map(x=>'!'+x.split('=')[0]).join(' ')):''),'<button class=btn id=s-bangs>Edit mine</button>')}
-  <h3>Moving from Arc?</h3>${row('Import from Arc','Arc stops working on December 22. Bring its pinned tabs and folders over as bookmarks.','<button class=btn id=s-arc>Import</button>')}
+  <h3>Moving from another browser?</h3>${row('Import from Chrome, Edge, Firefox, Safari','Bookmarks and saved logins','<button class=btn id=s-imp>Import</button>')}${row('Import from Arc','Bring its pinned tabs and folders over as bookmarks.','<button class=btn id=s-arc>Import</button>')}
   <h3>Privacy</h3>
   ${row('Tor','Hide your IP address and location — the onion button (or Ctrl+Shift+O) opens the page in a Tor tab','<button class=btn id=s-tori title="What is Tor?">ⓘ What is Tor?</button>')}
   ${row('Fingerprint protection','Each site sees slightly different device details, so trackers can’t recognize you across sites. Turn it off per site from the shield if a page misbehaves.',sw('fp',pref('fp')!='off'))}
@@ -961,6 +993,7 @@ function renderSettings(){
   p.querySelectorAll('[data-tbt]').forEach(b=>b.onclick=async()=>{const h=tbHidden();h.has(b.dataset.tbt)?h.delete(b.dataset.tbt):h.add(b.dataset.tbt);await setPref('tb_hide',[...h].join(','));applyToolbar();renderSettings()});
   HX.lookPicker($('#s-look'),()=>{applyColor();renderSettings()});$('#s-gest').onclick=()=>openPanel('gest');$('#s-watch').onclick=()=>openPanel('watch');
   $('#s-guide').onclick=()=>openPanel('guide');$('#s-keys').onclick=()=>openPanel('keys');$('#s-priv').onclick=()=>openPanel('privacy');$('#s-report').onclick=()=>openPanel('report');$('#s-tour').onclick=()=>openPanel('tour');$('#s-ext').onclick=()=>openPanel('ext');$('#s-rl').onclick=()=>openPanel('reading');$('#s-focus').onclick=()=>openPanel('focus');$('#s-send').onclick=()=>openPanel('send');$('#s-about').onclick=()=>openPanel('about');
+  $('#s-imp').onclick=()=>{openPanel('vault');setTimeout(()=>document.querySelector('#vxh [data-v=import]')?.click(),400)};
   $('#s-bangs').onclick=async()=>{const v=prompt('Your shortcuts, separated by | as  key=https://site.com/search?q=%s',pref('bangs'));if(v===null)return;
     const list=v.split(/\||\n/).map(x=>x.trim()).filter(x=>/^[a-z0-9]{1,12}=https:\/\/\S+$/i.test(x));await setPref('bangs',list.join('|'));renderSettings();toast(list.length+' shortcuts saved')};$('#s-ws').onclick=()=>openPanel('ws');
   $('#s-engine').onchange=async e=>{s.search=e.target.value;await inv('set_setting',{key:'search',value:s.search});renderSettings()};
@@ -975,7 +1008,8 @@ function renderSettings(){
   wire(p);
 }
 
-function toast(m,act){const t=$('#toast');t.textContent=m;t.style.pointerEvents='';
+function toast(m,act){if(overPage()){pop({id:'toast',text:String(m),action:act&&act[0],onAction:act&&act[1],ms:act?5000:2800});return}
+  const t=$('#toast');t.textContent=m;t.style.pointerEvents='';
   // Optional action, e.g. ['Undo', fn]: a clickable button, and the toast stays a little longer.
   if(act){const b=document.createElement('button');b.textContent=act[0];b.style.cssText='all:unset;margin-left:12px;font-weight:700;cursor:pointer;text-decoration:underline;pointer-events:auto';b.onclick=e=>{e.stopPropagation();t.classList.remove('on');act[1]()};t.append(b);t.style.pointerEvents='auto'}
   t.classList.add('on');clearTimeout(toastT);toastT=setTimeout(()=>{t.classList.remove('on');t.style.pointerEvents=''},act?5000:2400)}
@@ -988,7 +1022,7 @@ async function loadState(first){try{state=await inv('get_state');state.settings.
   const box=$('#bms');box.textContent='';
   state.bookmarks.filter(b=>b.folder!='reading').slice(0,12).forEach(b=>{const a=document.createElement('button');a.className='bm';const h=hostOf(b.url).replace(/^www\./,'');
     a.innerHTML='<i></i><span></span>';a.querySelector('i').textContent=h[0]||'•';a.querySelector('i').style.cssText=HX.favStyle(b.url);a.querySelector('span').textContent=b.title||h;a.title=b.url+'\nRight-click to remove';
-    a.onclick=()=>openTab(b.url);a.oncontextmenu=async e=>{e.preventDefault();if(confirm('Remove bookmark '+(b.title||h)+'?')){await inv('bookmark_remove',{url:b.url});loadState()}};box.append(a)});
+    a.onclick=()=>openTab(b.url);a.oncontextmenu=async e=>{e.preventDefault();if(confirm('Remove bookmark '+(b.title||h)+'?')){await inv('bookmark_remove',{url:b.url,reading:false});loadState()}};box.append(a)});
   layout(true);draw();if(!$('#home').hidden&&!document.activeElement?.closest?.('.hx-home'))renderHome();
   if(first&&pref('restore')=='on'&&state.session?.length&&!tabs.length){for(const t of state.session){const ess=(t.ws||'').startsWith('★'),w=ess?t.ws.slice(1):t.ws;await openTab(t.url,{ws:wsList().includes(w)?w:curWs(),quiet:true,background:true});if(ess&&tabs.length)tabs[tabs.length-1].ess=true}
     const last=inWs().at(-1);if(last)select(last.id);toast('Restored '+state.session.length+' tabs')}

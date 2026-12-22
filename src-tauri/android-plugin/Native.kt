@@ -9,6 +9,8 @@ object Native {
     external fun scriptletJs(): String
     /** True when Focus mode is on and this page's site is on the focus list. */
     external fun focusBlock(url: String): Boolean
+    /** "Always open through Tor" sites. */
+    external fun torSite(url: String): Boolean
     /** Script that returns the page title + main text (assistant). */
     external fun pageTextJs(): String
     /** Popup / click-jack guard + link cleanup, run at document start. */

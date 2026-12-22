@@ -55,7 +55,7 @@
     root.innerHTML = `<div class=row><h3 class=grow>Privacy check</h3>${o.close ? '<button data-x>Done</button>' : ''}</div><p class=spin>Finding ${esc(o.host || 'the site')}’s privacy policy…</p>`;
     const x = () => { const b = root.querySelector('[data-x]'); if (b) b.onclick = () => o.close(); }; x();
     (async () => {
-      let pol = null; try { pol = await o.getPolicy(); } catch (e) { pol = { err: String(e && e.message || e) }; }
+      let pol = null; try { pol = await o.getPolicy(); } catch (e) { pol = { err: 'Couldn’t read this page. Reload it and try again.' }; }
       if (!root.isConnected) return;
       if (!pol || !pol.text) { root.innerHTML = `<div class=row><h3 class=grow>Privacy check</h3>${o.close ? '<button data-x>Done</button>' : ''}</div><p>${esc(pol && pol.err ? pol.err : 'I couldn’t find a privacy policy link on this page. Open the site’s privacy policy and run the check from there.')}</p>`; x(); return; }
       const r = analyze(pol.text), g = r.grade, bad = r.findings.filter(f => f.kind === 'bad'), good = r.findings.filter(f => f.kind === 'good'), note = r.findings.filter(f => f.kind === 'note');

@@ -125,7 +125,7 @@ window.HUSH_GUIDE = (() => {
   const ls = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem(k) || 'null'); localStorage.setItem(k, JSON.stringify(v)); } catch (_) { return null; } };
   const css = `.hg{max-width:620px;margin:0 auto;padding:6px 4px 30px;color:var(--ink)}.hg h1{font:700 24px system-ui;margin:4px 0 2px}.hg .sub{color:var(--mute);font-size:14px;margin:0 0 14px}
   .hg input{width:100%;box-sizing:border-box;padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:15px system-ui;margin-bottom:14px}
-  .hg .ch{display:flex;gap:12px;align-items:center;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--card);margin-bottom:10px;cursor:pointer;width:100%;text-align:left;font:inherit;color:inherit}
+  .hg .ch{box-sizing:border-box;display:flex;gap:12px;align-items:center;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--card);margin-bottom:10px;cursor:pointer;width:100%;text-align:left;font:inherit;color:inherit}
   .hg .ch .e{font-size:28px;flex:none}.hg .ch b{display:block;font-size:16px}.hg .ch small{color:var(--mute);font-size:13px}.hg .ch .p{margin-left:auto;font:600 12px system-ui;color:var(--mute);white-space:nowrap}
   .hg .bar{height:6px;border-radius:9px;background:var(--line);overflow:hidden;margin:0 0 16px}.hg .bar i{display:block;height:100%;background:var(--acc)}
   .hg .ls{padding:12px 14px;border-bottom:1px solid var(--line);cursor:pointer;display:flex;gap:10px;align-items:center;background:none;border-left:0;border-right:0;border-top:0;width:100%;text-align:left;font:inherit;color:inherit}.hg .ls .ok{color:var(--acc);width:18px;flex:none}

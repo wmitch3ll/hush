@@ -90,7 +90,7 @@ pub fn install_shortcuts(wv: &tauri::Webview) {
             if !ctrl { return Ok(()); }
             let digit = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
             let name = match vk {
-                0x4E if shift => "shift+n", 0x54 if shift => "shift+t", 0x42 if shift => "shift+b", 0x53 if shift => "shift+s", 0x52 if shift => "shift+r", 0x41 if shift => "shift+a", 0x4D if shift => "shift+m", 0x45 if shift => "shift+e", 0x48 if shift => "shift+h", 0x4F if shift => "shift+o", 0x58 if shift => "shift+x", 0x20 if shift => "shift+space", 0x47 if shift => "shift+g",
+                0x4E if shift => "shift+n", 0x54 if shift => "shift+t", 0x42 if shift => "shift+b", 0x53 if shift => "shift+s", 0x52 if shift => "shift+r", 0x41 if shift => "shift+a", 0x4D if shift => "shift+m", 0x45 if shift => "shift+e", 0x48 if shift => "shift+h", 0x4F if shift => "shift+o", 0x58 if shift => "shift+x", 0x20 if shift => "shift+space", 0x47 if shift => "shift+g", 0x4C if shift => "shift+l", 0x59 if shift => "shift+y",
                 0x31..=0x39 => digit[(vk - 0x31) as usize], 0x30 => "0", 0xBB | 0x6B => "+", 0xBD | 0x6D => "-",
                 0x4D => "m", 0x47 => "g",
                 0x54 => "t", 0x57 => "w", 0x4C => "l", 0x44 => "d", 0x42 => "b", 0x4A => "j", 0xBC => ",",
@@ -101,7 +101,7 @@ pub fn install_shortcuts(wv: &tauri::Webview) {
             args.SetHandled(true)?;
             // Typing shortcuts (new tab, address bar) need the chrome webview focused; do it outside this callback.
             let a = app.clone();
-            let focus = matches!(name, "t" | "l" | "," | "k" | "f" | "h" | "shift+n" | "g");
+            let focus = matches!(name, "t" | "l" | "," | "k" | "f" | "h" | "shift+n" | "g" | "shift+l");
             tauri::async_runtime::spawn(async move {
                 if focus { if let Some(c) = a.get_webview("chrome") { let _ = c.set_focus(); } }
                 let _ = a.emit_to("chrome", "shortcut", serde_json::json!({ "key": name }));
@@ -172,6 +172,30 @@ pub fn install_extras(wv: &tauri::Webview) {
         }));
         let mut tok = Default::default();
         let _ = core.add_NavigationCompleted(&h, &mut tok);
+        // Download progress: how much has arrived and the total, a few times a second (start / finish come from Tauri).
+        if let Ok(c4) = core.cast::<ICoreWebView2_4>() {
+            let (a4, l4) = (app.clone(), label.clone());
+            let h = webview2_com::DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let op = args.DownloadOperation()?;
+                let mut u = PWSTR::null(); op.Uri(&mut u)?; let url = take_pwstr(u);
+                let (a5, l5) = (a4.clone(), l4.clone());
+                let last = std::sync::Mutex::new(std::time::Instant::now());
+                let hb = webview2_com::BytesReceivedChangedEventHandler::create(Box::new(move |op, _| {
+                    let Some(op) = op else { return Ok(()) };
+                    if let Ok(mut t) = last.lock() { if t.elapsed().as_millis() < 350 { return Ok(()); } *t = std::time::Instant::now(); }
+                    let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS; op.State(&mut st)?;
+                    if st != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS { return Ok(()); }
+                    let (mut got, mut total) = (0i64, 0i64); op.BytesReceived(&mut got)?; op.TotalBytesToReceive(&mut total)?;
+                    let _ = a5.emit_to("chrome", "download", serde_json::json!({ "tab": l5, "url": url, "state": "progress", "bytes": got.max(0), "total": total.max(0) }));
+                    Ok(())
+                }));
+                let mut tok = Default::default();
+                op.add_BytesReceivedChanged(&hb, &mut tok)
+            }));
+            let mut tok = Default::default();
+            let _ = c4.add_DownloadStarting(&h, &mut tok);
+        }
     });
 }
 async fn tokio_sleep(ms: u64) { let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms))).await; }
