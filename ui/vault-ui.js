@@ -58,15 +58,18 @@
       const canFill = form && form.has && mine.length, canSave = form && form.has && form.pass && !mine.some(x => x.user === form.user && x.pass === form.pass);
       root.innerHTML = `${head('Vault')}
         ${canFill ? `<div class=fill><div style="min-width:0"><b>Sign in to ${esc(o.host)}</b><small style="display:block;color:var(--mute)">${esc(mine[0].user || 'saved login')}</small></div><button class=p data-fill="${esc(mine[0].id)}">Fill</button></div>` : ''}
-        ${canSave ? `<div class=fill style="background:color-mix(in srgb,#3b82f6 14%,transparent);border-color:#3b82f655"><b>Save this login?<small style="display:block;color:var(--mute);font-weight:500">${esc(form.user || '(no username)')} on ${esc(form.host)}</small></b><button class=p data-save>Save</button></div>` : ''}
+        ${canSave ? `<div class=fill style="background:color-mix(in srgb,#3b82f6 14%,transparent);border-color:#3b82f655"><b>Save this login?<small style="display:block;color:var(--mute);font-weight:500">${esc(form.user || '(no username)')} on ${esc(o.host)}</small></b><button class=p data-save>Save</button></div>` : ''}
         <div class=row><input id=q type=search placeholder="Search ${items.length} login${items.length === 1 ? '' : 's'}" value="${esc(q)}"><button class=p data-v=add>＋ Add</button></div>
         ${items.length ? `<div class=card>${items.slice(0, 300).map(x => `<div class=it data-id="${esc(x.id)}"><i class=fav style="background:${hue(x.host)}">${esc(x.host[0] || '?')}</i><div><b>${esc(x.name || x.host)}</b><small>${esc(x.user || '—')} · ${esc(x.host)}</small></div>${issues.has(x.id) ? '<span class=tag>Fix</span>' : ''}</div>`).join('')}</div>`
           : `<div class="card hero">${LOCK}<p>${f ? 'Nothing matches.' : 'No logins yet. Add one, save one when you sign in to a site, or bring them over from another browser.'}</p></div>`}
+        <div class=card style="padding:12px 14px;display:grid;gap:10px">${[['offer', 'Offer to fill and save on pages', ''], ['sync', 'Sync with my linked devices', 'Needs the same master password on each. Sent encrypted through Murmur.']].map(([k, t, d]) => `<div class=row style="flex-wrap:nowrap"><span class=grow><b style="font-weight:600">${t}</b>${d ? `<small style="display:block;color:var(--mute)">${d}</small>` : ''}</span><button data-opt="${k}">${(localStorage.getItem('hush.vault.' + k) || (k === 'offer' ? '1' : '0')) === '1' ? 'On' : 'Off'}</button></div>`).join('')}</div>
         <div class=seg><button data-v=audit>Health check${a.weak.length + a.reused.length ? ` · ${a.weak.length + a.reused.length}` : ''}</button><button data-v=import>Import</button><button data-v=export>Export</button><button data-v=gen>Generator</button><button data-lock>Lock</button></div>`;
       const qi = $('#q'); qi.oninput = () => { q = qi.value; const p = qi.selectionStart; listView().then(() => { const n = $('#q'); if (n) { n.focus(); n.setSelectionRange(p, p); } }); };
       $$('.it').forEach(r => r.onclick = () => { sel = r.dataset.id; view = 'item'; draw(); });
+      $$('[data-opt]').forEach(b => b.onclick = async () => { const k = 'hush.vault.' + b.dataset.opt, on = b.textContent !== 'On'; localStorage.setItem(k, on ? '1' : '0'); b.textContent = on ? 'On' : 'Off';
+        if (b.dataset.opt === 'sync' && on) { if (!V.canSync()) { toast('Lock the vault and unlock it once to start syncing (Murmur must be set up)'); } else await V.resend(); } });
       const fl = $('[data-fill]'); if (fl) fl.onclick = () => { const it = V.all().find(x => x.id === fl.dataset.fill); if (it && o.fill) { o.fill(it); toast('Filled'); } };
-      const sv = $('[data-save]'); if (sv) sv.onclick = async () => { await V.add({ host: form.host, user: form.user, pass: form.pass }); form = null; toast('Saved to vault'); draw(); };
+      const sv = $('[data-save]'); if (sv) sv.onclick = async () => { await V.add({ host: o.host, user: form.user, pass: form.pass }); form = null; toast('Saved to vault'); draw(); };
       const lk = $('[data-lock]'); if (lk) lk.onclick = () => V.lock();
       const x = $('[data-x]'); if (x) x.onclick = () => o.close();
     }

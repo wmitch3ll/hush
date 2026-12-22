@@ -163,7 +163,7 @@ kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-radius:
 <script src="icons.js"></script>
 <script src="qr.js"></script>
 <script src="extras.js"></script>
-<script src="importer.js"></script><script src="vault.js"></script><script src="vault-ui.js"></script><script src="pdf.js"></script><script src="autopilot.js"></script><script src="gameday.js"></script><script src="brain.js"></script>
+<script src="importer.js"></script><script src="vault.js"></script><script src="vault-ui.js"></script><script src="vault-auto.js"></script><script src="pdf.js"></script><script src="autopilot.js"></script><script src="gameday.js"></script><script src="brain.js"></script>
 <script src="ghost.js"></script>
 <script src="scores.js"></script>
 <script src="guide.js"></script>
@@ -678,6 +678,8 @@ const HM=HushMsg({ai:{ready:()=>HX.ai.status()=='ready',ask:(p,on)=>HX.ai.ask(p,
   togetherBar:(st,cb)=>{const e=$('#tog');if(!st){e.classList.remove('on');e.textContent='';return}e.innerHTML='';const t=document.createElement('span');t.textContent=st.title;e.append(t);
     for(const [l,a] of st.items){const b=document.createElement('button');const ic=l.split(' ')[0];b.textContent=a=='go'?'':ic;b.title=l.slice(ic.length+1)||l;b.setAttribute('aria-label',b.title);b.onclick=()=>cb(a);e.append(b)}e.classList.add('on')}});
 HX.syncTabsSource(()=>tabs.filter(t=>!t.priv).map(t=>({u:t.url,n:t.title})));HX.syncInit(HM);
+HXVA.init({tab:()=>{const t=tab(cur);return overPage()&&t&&/^https?:/.test(t.url)?{id:t.id,url:t.url}:null},query:()=>inv('page_query',{q:'forms'}),fill:it=>inv('page_action',{action:'fill',arg:JSON.stringify({u:it.user,p:it.pass})}),
+  show:c=>pop(c),hide:id=>popHide(id),open:()=>openPanel('vault'),toast,murmur:HM.api});
 // Margin Notes: a chip appears when friends left Echo notes on the page you're on.
 function noteDraw(){let n=0;try{const t=tab(cur);if(t&&!t.priv&&/^https?:/.test(t.url))n=EC.notesFor(t.url).length}catch(e){}const b=$('#mnote');b.classList.toggle('on',n>0);b.querySelector('b').textContent=n||''}
 $('#mnote').onclick=()=>{window.__ecPage=1;closeDock();openDock('echo')};

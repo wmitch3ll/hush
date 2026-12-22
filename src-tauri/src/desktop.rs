@@ -33,7 +33,12 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .disable_drag_drop_handler(),
         LogicalPosition::new(-4000.0, 0.0), LogicalSize::new(1.0, 1.0))?;
     let w2 = win.clone();
-    win.on_window_event(move |e| { if let tauri::WindowEvent::Resized(_) = e { relayout(&w2); } });
+    win.on_window_event(move |e| match e {
+        tauri::WindowEvent::Resized(_) => relayout(&w2),
+        // Only hide when there is a tray icon to bring the window back with.
+        tauri::WindowEvent::CloseRequested { api, .. } if KEEP.load(std::sync::atomic::Ordering::SeqCst) && w2.app_handle().tray_by_id(TRAY).is_some() => { api.prevent_close(); let _ = w2.hide(); }
+        _ => {}
+    });
     Ok(())
 }
 
@@ -834,5 +839,30 @@ pub async fn start_picker(app: AppHandle, mode: Option<String>) {
 }
 
 /// A message arrived while Hush isn't in front: flash the taskbar button (the in-app banner shows the message).
+// ---------- Keep running in the tray, so Murmur calls and messages arrive after the window is closed ----------
+static KEEP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const TRAY: &str = "hush";
+
+pub fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_window("main") { let _ = w.show(); let _ = w.unminimize(); let _ = w.set_focus(); }
+}
 #[tauri::command]
-pub fn attention(app: AppHandle) { if let Some(w) = app.get_window("main") { if !w.is_focused().unwrap_or(true) { let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational)); } } }
+pub fn keep_running(app: AppHandle, on: bool) -> Result<(), String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if !on { KEEP.store(false, SeqCst); let _ = app.remove_tray_by_id(TRAY); return Ok(()); }
+    if app.tray_by_id(TRAY).is_none() {
+        use tauri::{menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}};
+        let open = MenuItem::with_id(&app, "open", "Open Hush", true, None::<&str>).map_err(|e| e.to_string())?;
+        let quit = MenuItem::with_id(&app, "quit", "Quit Hush", true, None::<&str>).map_err(|e| e.to_string())?;
+        let menu = Menu::with_items(&app, &[&open, &quit]).map_err(|e| e.to_string())?;
+        TrayIconBuilder::with_id(TRAY).tooltip("Hush").icon(app.default_window_icon().ok_or("no icon")?.clone()).menu(&menu).show_menu_on_left_click(false)
+            .on_menu_event(|a, e| match e.id().as_ref() { "open" => show_main(a), "quit" => a.exit(0), _ => {} })
+            .on_tray_icon_event(|t, e| { if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e { show_main(t.app_handle()); } })
+            .build(&app).map_err(|e| e.to_string())?;
+    }
+    KEEP.store(true, SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn attention(app: AppHandle) { if let Some(w) = app.get_window("main") { if !w.is_visible().unwrap_or(true) { show_main(&app); } if !w.is_focused().unwrap_or(true) { let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational)); } } }

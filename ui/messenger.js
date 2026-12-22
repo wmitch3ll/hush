@@ -103,7 +103,8 @@ window.HushMsg = function (A) {
   function setStatus(s) { status = s; paintStatus(); }
   const syncLive = () => { try { A.live && A.live(!!sk && !prefs().nonotif && !prefs().nobg); } catch (e) {} };
   function start() { syncLive();
-    if (started || !sk) return; started = true; setStatus('connecting');
+    if (started || !sk) return; started = true; setStatus('connecting'); cloud.schedule();
+    if (!A.mobile && prefs().keepRunning) A.inv('keep_running', { on: true }).catch(() => {});
     A.listen('msg-ws', ({ payload: p }) => onWs(p));
     try { A.listen('tor-status', ({ payload: p }) => { torSt = p || torSt; if (view.open && view.screen === 'conn') repaint(); }); } catch {}
     for (const u of relays()) openRelay(u);
@@ -215,7 +216,7 @@ window.HushMsg = function (A) {
     let r; try { if (!N.verifyEvent(wrap)) return; r = N.nip59.unwrapEvent(wrap, sk); } catch { return; }
     if (ECHO_KINDS.has(r.kind)) { if (!contacts()[r.pubkey]?.blocked) hooks.echo.forEach(f => { try { f(r, 'private'); } catch (e) {} }); return; }   // Echo (private posts)
     if (r.kind === K_SYNC) { if (r.pubkey !== me || now() - r.created_at > 14 * 86400) return; let j; try { j = JSON.parse(r.content); } catch { return; } if (j && j.t === 'read') { const un = LS.get('unread', {}); if (typeof j.k === 'string' && un[j.k]) { const last = (chats()[j.k] || []).filter(m => m.from !== 'me').pop(); if (!last || (last.at || 0) <= (+j.at || 0)) { delete un[j.k]; LS.set('unread', un); A.clearNotif && A.clearNotif(j.k); badge(); if (view.open) repaint(); } } return; }
-      if (j && j.t === 'call') { call.otherDevice(j.id); return; }
+      if (j && j.t === 'call') { call.otherDevice(j.id); gcall.otherDevice(j.id); return; }
       hooks.sync.forEach(f => { try { f(j, r.created_at); } catch (e) {} }); return; }   // browser sync between my own devices
     const ps = r.tags.filter(t => t[0] === 'p').map(t => t[1]).filter(p => /^[0-9a-f]{64}$/.test(p));
     const key = keyOf([r.pubkey, ...ps]) || (r.pubkey === me ? 'self' : ''); if (!key) return;
@@ -236,7 +237,7 @@ window.HushMsg = function (A) {
       try { const j = JSON.parse(r.content); const okm = m => m && /^[0-9a-f]{64}$/.test(m.x || '') && /^https:\/\//.test(m.url || '') ? m : null;
         c[r.pubkey] = { ...c[r.pubkey], pq: /^[0-9a-f]{2368}$/.test(j.pq || '') ? j.pq : (c[r.pubkey].pq || null), status: String(j.status || '').slice(0, 80), aura: /^#[0-9a-f]{6}$/i.test(j.aura || '') ? j.aura : '', avatar: okm(j.avatar), banner: okm(j.banner), cardAt: r.created_at,
           ...(c[r.pubkey].named || !j.name ? {} : { name: String(j.name).slice(0, 40) }) }; LS.set('contacts', c); if (view.open) repaint(); } catch {} return; }
-    if (r.kind === K_CALL) { if (mine || now() - r.created_at > 90 || isGroup(key)) return; try { call.remote(key, JSON.parse(r.content)); } catch {} return; }
+    if (r.kind === K_CALL) { if (mine || now() - r.created_at > 90 || isGroup(key)) return; try { const j = JSON.parse(r.content); if (typeof j.t === 'string' && j.t[0] === 'g') gcall.remote(r.pubkey, j); else call.remote(key, j); } catch {} return; }
     if (r.kind === K_TOG) { if (mine || now() - r.created_at > 120) return; try { together.remote(key, r.pubkey, JSON.parse(r.content)); } catch {} return; }
     if (r.kind === K_TYPING) { if (!mine && now() - r.created_at < 20) { (typing[key] = typing[key] || {})[r.pubkey] = Date.now() + 7000; if (view.open && view.chat === key) paintTyping(); setTimeout(() => view.open && view.chat === key && paintTyping(), 7100); } return; }
     const all = chats(), list = all[key] || (all[key] = []);
@@ -700,7 +701,7 @@ window.HushMsg = function (A) {
 .hm-view .bar{display:flex;gap:10px;margin-top:12px}.hm-view .bar button{color:#fff;background:#fff2;padding:9px 16px;border-radius:12px;font-weight:600}
 .hm-pick{display:flex!important;gap:12px;align-items:center;padding:8px 14px;width:100%}.hm-pick input{width:20px;height:20px;accent-color:var(--acc)}
 .hm-sw{width:44px;height:26px;border-radius:99px;background:var(--line);position:relative;flex:none}.hm-sw::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:left .15s}.hm-sw.on{background:var(--acc)}.hm-sw.on::after{left:21px}
-.hm-call{position:fixed;inset:0;z-index:2000;background:#0b0b0e;color:#fff;display:none;flex-direction:column;align-items:center;justify-content:center;font-family:system-ui}.hm-call.on{display:flex}.hm-call video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none}.hm-call.video #cl-r{display:block}.hm-call.video #cl-l{display:block;inset:auto;right:14px;bottom:110px;width:96px;height:140px;border-radius:14px;z-index:2;border:1px solid #fff3}.hm-call .cl-top{position:relative;z-index:2;text-align:center;text-shadow:0 1px 8px #000a;margin-bottom:auto;padding-top:calc(env(safe-area-inset-top,0px) + 70px)}.hm-call .cl-top i{display:grid;place-items:center;width:112px;height:112px;border-radius:50%;margin:0 auto 18px;font:700 40px system-ui;font-style:normal;color:#fff}.hm-call.video .cl-top i{display:none}.hm-call .cl-top b{display:block;font-size:26px}.hm-call .cl-top small{font-size:15px;opacity:.85}.hm-call .cl-bar{position:relative;z-index:3;display:flex;gap:18px;padding:0 0 calc(env(safe-area-inset-bottom,0px) + 36px)}.hm-call .cl-bar button{all:unset;width:62px;height:62px;border-radius:50%;background:#ffffff26;display:grid;place-items:center;cursor:pointer;backdrop-filter:blur(8px)}.hm-call .cl-bar button svg{width:26px;height:26px;stroke:#fff;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.hm-call .cl-bar .ok{background:#22c55e}.hm-call .cl-bar .bad{background:#ef4444}.hm-call .cl-bar .bad svg{transform:rotate(135deg)}.hm-call .cl-bar .off{background:#fff;}.hm-call .cl-bar .off svg{stroke:#000}.hm-dot{width:10px;height:10px;border-radius:50%;flex:none;background:#9ca3af}.hm-dot.on{background:#22c55e}.hm-dot.bad{background:#ef4444}.hm-dot.mid{background:#f59e0b}.hm-opt{display:flex;align-items:center;gap:10px;margin-top:10px}.hm-opt div{flex:1}.hm-opt small{display:block;color:var(--mute);font-size:12px}
+.hm-call{position:fixed;inset:0;z-index:2000;background:#0b0b0e;color:#fff;display:none;flex-direction:column;align-items:center;justify-content:center;font-family:system-ui}.hm-call.on{display:flex}.hm-g{justify-content:flex-start!important}.hm-g .cl-top{margin-bottom:10px!important}.hm-g #gc-grid{flex:1;width:100%;min-height:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));grid-auto-rows:1fr;gap:8px;padding:0 10px;box-sizing:border-box}.hm-g .gc-t{position:relative;border-radius:16px;background:#1b1b22;overflow:hidden;display:grid;place-items:center;min-height:0}.hm-g .gc-t i{width:72px;height:72px;border-radius:50%;display:grid;place-items:center;font:700 26px system-ui;font-style:normal}.hm-call.hm-g .gc-t video{display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;border:0;border-radius:0}.hm-call.hm-g.video .gc-t video{opacity:1}.hm-g .gc-t span{position:absolute;left:10px;bottom:8px;font:600 12px system-ui;text-shadow:0 1px 6px #000;z-index:1}.hm-call video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none}.hm-call.video #cl-r{display:block}.hm-call.video #cl-l{display:block;inset:auto;right:14px;bottom:110px;width:96px;height:140px;border-radius:14px;z-index:2;border:1px solid #fff3}.hm-call .cl-top{position:relative;z-index:2;text-align:center;text-shadow:0 1px 8px #000a;margin-bottom:auto;padding-top:calc(env(safe-area-inset-top,0px) + 70px)}.hm-call .cl-top i{display:grid;place-items:center;width:112px;height:112px;border-radius:50%;margin:0 auto 18px;font:700 40px system-ui;font-style:normal;color:#fff}.hm-call.video .cl-top i{display:none}.hm-call .cl-top b{display:block;font-size:26px}.hm-call .cl-top small{font-size:15px;opacity:.85}.hm-call .cl-bar{position:relative;z-index:3;display:flex;gap:18px;padding:0 0 calc(env(safe-area-inset-bottom,0px) + 36px)}.hm-call .cl-bar button{all:unset;width:62px;height:62px;border-radius:50%;background:#ffffff26;display:grid;place-items:center;cursor:pointer;backdrop-filter:blur(8px)}.hm-call .cl-bar button svg{width:26px;height:26px;stroke:#fff;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.hm-call .cl-bar .ok{background:#22c55e}.hm-call .cl-bar .bad{background:#ef4444}.hm-call .cl-bar .bad svg{transform:rotate(135deg)}.hm-call .cl-bar .off{background:#fff;}.hm-call .cl-bar .off svg{stroke:#000}.hm-dot{width:10px;height:10px;border-radius:50%;flex:none;background:#9ca3af}.hm-dot.on{background:#22c55e}.hm-dot.bad{background:#ef4444}.hm-dot.mid{background:#f59e0b}.hm-opt{display:flex;align-items:center;gap:10px;margin-top:10px}.hm-opt div{flex:1}.hm-opt small{display:block;color:var(--mute);font-size:12px}
 .hm-drop{outline:3px dashed var(--acc);outline-offset:-8px}
 .hm-pq{display:block;margin-bottom:8px}.hm-m.pollb{min-width:240px}.hm-po{display:flex!important;align-items:center;gap:8px;width:100%;position:relative;overflow:hidden;padding:8px 10px;margin:4px 0;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 25%,transparent)}
 .hm-po i{position:absolute;left:0;top:0;bottom:0;background:color-mix(in srgb,currentColor 14%,transparent)}.hm-po span{position:relative;flex:1}.hm-po em{position:relative;font-style:normal;font-weight:700}.hm-po.on{border-color:currentColor;font-weight:600}
@@ -902,7 +903,7 @@ window.HushMsg = function (A) {
     const cs = chatSet(key), th = THEMES[(LS.get('themes', {})[key]) || 'default'] || THEMES.default, pinned = cs.pin && list.find(x => x.id === cs.pin && !x.unsent);
     if (cs.wall) fileUrl(cs.wall).then(u => { const b = view.el?.querySelector('.hm-body'); if (u && b && view.chat === key) { b.style.backgroundImage = `linear-gradient(color-mix(in srgb,var(--bg) 55%,transparent),color-mix(in srgb,var(--bg) 55%,transparent)),url(${u})`; b.style.backgroundSize = 'cover'; b.style.backgroundAttachment = 'local'; } });
     view.el.innerHTML = `<div class="hm hm-mur" style="${th.css}">${head(esc(chatName(key)) + badgeV(key), key !== 'self' && !isGroup(key) && contacts()[key]?.status ? `<small style="display:block;color:var(--mute);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(contacts()[key].status)}</small><div class=hm-st></div>` : '<div class=hm-st></div>', `<button class=hm-ib data-go=list aria-label=Back>${I.back}</button>${avatar(key, 36)}`,
-      `${key !== 'self' && !isGroup(key) ? `<button class=hm-ib id=hm-call aria-label="Voice call" title="Voice call">${I.phone}</button><button class=hm-ib id=hm-vcall aria-label="Video call" title="Video call">${I.vid}</button>` : ''}<button class=hm-ib id=hm-cm aria-label="Chat options">⋯</button>`)}
+      `${key !== 'self' && !isGroup(key) ? `<button class=hm-ib id=hm-call aria-label="Voice call" title="Voice call">${I.phone}</button><button class=hm-ib id=hm-vcall aria-label="Video call" title="Video call">${I.vid}</button>` : ''}${isGroup(key) && members(key).length <= 3 ? `<button class=hm-ib id=hm-gcall aria-label="Group voice call" title="Group voice call">${I.phone}</button><button class=hm-ib id=hm-gvcall aria-label="Group video call" title="Group video call">${I.vid}</button>` : ''}<button class=hm-ib id=hm-cm aria-label="Chat options">⋯</button>`)}
       ${pinned ? `<div class=hm-pinbar data-jump="${pinned.id}"><span>${esc(preview(pinned).slice(0, 90))}</span></div>` : ''}${cs.ttl ? `<div class=hm-pinbar style="cursor:default">Disappearing messages: ${ttlLabel(cs.ttl)}</div>` : ''}
       <div class=hm-body id=hm-scroll>${!isGroup(key) && impostor(key) ? `<div class=hm-req style="border-color:#ef4444"><b style="color:#ef4444">This is not your verified ${esc(nameOf(impostor(key)))}.</b> It’s a different Hush ID using the same name. Don’t share anything sensitive unless you’ve checked with them another way.</div>` : ''}${c.request ? `<div class=hm-req><b>${esc(nameOf(key))}</b> isn’t in your contacts yet. Only reply if you know them.<div style="margin-top:8px;display:flex;gap:8px"><button class="hm-btn" id=hm-acc>Accept</button><button class="hm-btn ghost" id=hm-blk>Block</button></div></div>` : ''}
       <div class=hm-msgs>${html || `<div class=hm-empty style="padding:30px"><b>Start the conversation</b>Messages, photos and files are end-to-end encrypted and sent through Tor.</div>`}</div></div>
@@ -910,7 +911,8 @@ window.HushMsg = function (A) {
       <div class=hm-c><button class=hm-ib id=hm-plus title="More: poll, view-once photo" aria-label="More">${I.plus}</button><button class=hm-ib id=hm-att title="Photo or file" aria-label="Send a photo or file">${I.clip}</button>${A.page && A.page() ? `<button class=hm-ib id=hm-share title="Share the page you’re on" aria-label="Share page">${I.link}</button>` : ''}
       <textarea rows=1 placeholder="Message" aria-label="Message"></textarea><button class=hm-ib id=hm-cam title="Hold to record a video message" aria-label="Video message">${I.cam}</button><button class="hm-send hm-mic" id=hm-mic title="Hold to record a voice message (tap to keep recording)" aria-label="Voice message">${I.mic}</button><button class="hm-send hide" id=hm-go aria-label=Send>${I.send}</button>
       <input type=file id=hm-file hidden multiple></div></div>`;
-    wireCommon(); { const a = view.el.querySelector('#hm-call'), b = view.el.querySelector('#hm-vcall'); if (a) a.onclick = () => call.start(key, false); if (b) b.onclick = () => call.start(key, true); }
+    wireCommon(); { const a = view.el.querySelector('#hm-call'), b = view.el.querySelector('#hm-vcall'); if (a) a.onclick = () => call.start(key, false); if (b) b.onclick = () => call.start(key, true);
+      const g = view.el.querySelector('#hm-gcall'), gv = view.el.querySelector('#hm-gvcall'); if (g) g.onclick = () => gcall.start(key, false); if (gv) gv.onclick = () => gcall.start(key, true); }
     const sc = view.el.querySelector('#hm-scroll'); sc.scrollTop = sc.scrollHeight;
     const ta = view.el.querySelector('textarea'), go = () => { const v = ta.value; if (!v.trim()) return; ta.value = ''; ta.oninput(); const r = view.reply; view.reply = null; sendText(key, v, r); };
     const swap = () => { const t = !!ta.value.trim(); view.el.querySelector('#hm-go').classList.toggle('hide', !t); view.el.querySelector('#hm-mic').classList.toggle('hide', t); view.el.querySelector('#hm-cam').classList.toggle('hide', t); ['#hm-att', '#hm-share', '#hm-plus'].forEach(q => { const b = view.el.querySelector(q); if (b && q !== '#hm-plus') b.classList.toggle('hide', t); }); };
@@ -1251,9 +1253,13 @@ window.HushMsg = function (A) {
         <input class=hm-in id=hm-bp1 type=password placeholder="Backup password (at least 8 characters)" autocomplete=new-password><input class=hm-in id=hm-bp2 type=password placeholder="Same password again" autocomplete=new-password>
         <button class=hm-btn id=hm-bf>Save backup file</button>
         <p style="margin:12px 0 4px"><b>No password to remember?</b> Lock the file with your 24 recovery words instead — anyone restoring needs the file <i>and</i> the words.</p><button class="hm-btn ghost" id=hm-bw>Save backup locked with my words</button></div>
-      <div class=hm-card><h3>Recovery words</h3><p>24 words that restore your Hush ID (not your contacts). Write them on paper. <b>Anyone with these words can read your messages and post as you</b> — never type them into a website or share a photo of them.</p>
-        <div id=hm-words></div><button class="hm-btn ghost" id=hm-sw>Show my 24 words</button></div></div></div>`;
+      <div class=hm-card><h3>Recovery words</h3><p>24 words that restore your Hush ID and, if the copy below is on, your name, contacts and chats. Write them on paper. <b>Anyone with these words can read your messages and post as you</b> — never type them into a website or share a photo of them.</p>
+        <div id=hm-words></div><button class="hm-btn ghost" id=hm-sw>Show my 24 words</button></div>
+      <div class=hm-card><h3>Restore everything with the words</h3><p>Keeps an encrypted copy of your contacts, groups, settings and recent messages on the relays, under a separate key that isn’t linked to your Hush ID. Photos and files aren’t included. Relays can drop old data, so keep a backup file too.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="hm-btn ${cloud.on() ? '' : 'ghost'}" id=hm-ck>${cloud.on() ? 'On' : 'Off'}</button>${cloud.on() ? '<button class="hm-btn ghost" id=hm-cn>Save a copy now</button>' : ''}</div></div></div></div>`;
     wireCommon();
+    view.el.querySelector('#hm-ck').onclick = async () => { const next = !cloud.on(); if (!next) await cloud.off(); LS.set('prefs', { ...prefs(), cloudBackup: next }); if (next) cloud.save(true); repaint(); };
+    const cn = view.el.querySelector('#hm-cn'); if (cn) cn.onclick = async () => { cn.disabled = true; cn.textContent = 'Saving…'; const ok = await cloud.save(true); A.toast(ok ? 'Saved' : 'Couldn’t save right now — check the connection'); cn.disabled = false; cn.textContent = 'Save a copy now'; };
     view.el.querySelector('#hm-sw').onclick = async () => { if (!await askPin('Enter your PIN to show your words')) return;
       const w = N.entropyToMnemonic(sk, N.bip39English).split(' ');
       view.el.querySelector('#hm-words').innerHTML = `<ol class=hm-words>${w.map(x => `<li>${esc(x)}</li>`).join('')}</ol>`; view.el.querySelector('#hm-sw').remove(); };
@@ -1276,7 +1282,7 @@ window.HushMsg = function (A) {
       if (data.prefs) LS.set('prefs', data.prefs); if (data.chats && typeof data.chats === 'object') LS.set('chats', { ...chats(), ...data.chats });
       for (const f of hooks.restore) { try { await f(data.extra || {}); } catch {} } }
     LS.set('since', now() - 14 * 86400); view.screen = data ? 'list' : 'me'; start(); badge(); repaint();
-    A.toast(msg || (data ? 'Welcome back — your Hush ID is restored' : 'Your ID is back. Words restore the ID only — add your name below; friends reappear as they message you')); }
+    if (data) LS.set('bkWant', false); A.toast(msg || (data ? 'Welcome back — your Hush ID is restored' : 'Your ID is back — fetching your contacts and chats…')); }
   // ---------------------------------------------------------------- Link my devices
   // The old device packs your ID, contacts, chats (text) and Echo, locks it twice (a random key in the QR code + a
   // 6-digit code you type), and leaves it, encrypted, on a file host through Tor for 15 minutes. The new device scans,
@@ -1371,13 +1377,13 @@ window.HushMsg = function (A) {
     view.el.innerHTML = `<div class="hm hm-mur">${head('Restore', '', `<button class=hm-ib data-go=welcome aria-label=Back>${I.back}</button>`)}<div class=hm-body>
       <div class=hm-card><h3>From a backup file</h3><p>Restores your ID, contacts, groups and settings.</p><input type=file id=hm-rf class=hm-in accept=".hushbackup,application/octet-stream,application/json">
         <input class=hm-in id=hm-rp type=password placeholder="Backup password — or your 24 words if you locked it with them"><button class=hm-btn id=hm-rgo>Restore</button></div>
-      <div class=hm-card><h3>From recovery words</h3><p>Restores your ID only. Type your 24 words separated by spaces.</p><textarea class=hm-in id=hm-rw rows=4 autocapitalize=off spellcheck=false placeholder="word1 word2 word3 …"></textarea>
+      <div class=hm-card><h3>From recovery words</h3><p>Restores your ID, then your name, contacts and chats from the encrypted copy on the relays. Type your 24 words separated by spaces.</p><textarea class=hm-in id=hm-rw rows=4 autocapitalize=off spellcheck=false placeholder="word1 word2 word3 …"></textarea>
         <button class=hm-btn id=hm-rwo>Restore</button></div></div></div>`;
     wireCommon();
     const finish = finishRestore;
     view.el.querySelector('#hm-rwo').onclick = async () => { const w = view.el.querySelector('#hm-rw').value.trim().toLowerCase().split(/\s+/).join(' ');
       if (!N.validateMnemonic(w, N.bip39English)) return A.toast('Those words don’t look right — check spelling and order');
-      await finish(hex(N.mnemonicToEntropy(w, N.bip39English))); };
+      LS.set('bkWant', true); await finish(hex(N.mnemonicToEntropy(w, N.bip39English))); setTimeout(() => cloud.restore(), 3000); };
     view.el.querySelector('#hm-rgo').onclick = async () => { const f = view.el.querySelector('#hm-rf').files[0], pw = view.el.querySelector('#hm-rp').value; if (!f) return A.toast('Pick your backup file');
       try { const j = JSON.parse(await f.text()); if (j.hush !== 'backup') throw 0;
         const bin = Uint8Array.from(atob(j.data), c => c.charCodeAt(0));
@@ -1429,7 +1435,7 @@ window.HushMsg = function (A) {
         else if (pc.connectionState === 'disconnected') setTimeout(() => c && c.pc === pc && pc.connectionState === 'disconnected' && end('Connection lost', true), 8000); };
       return pc; }
     async function start(key, video) {
-      if (c) return A.toast('You’re already in a call'); if (!sk || key === 'self' || isGroup(key)) return;
+      if (c || gcall.active()) return A.toast('You’re already in a call'); if (!sk || key === 'self' || isGroup(key)) return;
       if (!window.RTCPeerConnection) return A.toast('Calls aren’t supported on this device');
       if (!okRelays()) return A.toast('Murmur isn’t connected yet — see Connection');
       const st = await media(video); if (!st) return;
@@ -1448,7 +1454,7 @@ window.HushMsg = function (A) {
       if (!j || typeof j.id !== 'string' || j.id.length > 20) return;
       if (j.t === 'offer') { if (typeof j.sdp !== 'string' || j.sdp.length > 30000 || !window.RTCPeerConnection) return;
         if (!contacts()[key] || contacts()[key].blocked || contacts()[key].request) return;   // only people you've accepted can ring
-        if (done.has(j.id) || (c && c.id === j.id)) return; if (c) return sig(key, { t: 'busy', id: j.id });
+        if (done.has(j.id) || (c && c.id === j.id)) return; if (c || gcall.active()) return sig(key, { t: 'busy', id: j.id });
         c = { key, id: j.id, video: !!j.v, state: 'in', offer: j }; paint('Incoming ' + (j.v ? 'video' : 'voice') + ' call'); try { navigator.vibrate && navigator.vibrate([300, 200, 300]); } catch {}
         if (document.visibilityState === 'hidden') A.notify && A.notify({ key: 'call', title: chatName(key), text: 'Incoming ' + (j.v ? 'video' : 'voice') + ' call — tap to answer', count: 1 });
         ringT = setTimeout(() => c && c.state === 'in' && end('', false), 45000); return; }
@@ -1460,6 +1466,144 @@ window.HushMsg = function (A) {
     // One of my other devices answered or declined: stop ringing here, without calling it a missed call.
     const otherDevice = id => { if (typeof id !== 'string') return; done.add(id); if (c && c.id === id && c.state === 'in') end('', false, true); };
     return { start, remote, otherDevice, active: () => !!c };
+  })();
+  // ---- Group calls (up to 4): every pair of people has its own direct, encrypted connection. The person who joins says so
+  // to the others; whoever is already in the call offers them a connection. Signalling is the same encrypted messages as 1:1.
+  const gcall = (() => {
+    let c = null, ui = null, tick = 0; const done = new Set();
+    const mode = () => prefs().callMode || 'lan';
+    const ice = () => { const p = prefs(), m = mode(); if (m === 'turn' && p.turn) return { iceServers: [{ urls: p.turn, username: p.turnUser || undefined, credential: p.turnPass || undefined }], iceTransportPolicy: 'relay' };
+      return { iceServers: m === 'stun' ? [{ urls: 'stun:stun.l.google.com:19302' }] : [] }; };
+    const sig = (pk, o) => { try { publish(pk, K_CALL, JSON.stringify({ ...o, id: o.id || (c && c.id) }), [], { noSelf: true, spread: 3, noOutbox: true }); } catch {} };
+    const elsewhere = id => { try { api.syncSend({ t: 'call', id }); } catch {} };
+    const gather = pc => new Promise(res => { if (pc.iceGatheringState === 'complete') return res(); const t = setTimeout(res, 6000);
+      pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); } }); });
+    const fmt = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    function build() { if (ui) return ui; const d = document.createElement('div'); d.className = 'hm-call hm-g';
+      d.innerHTML = `<div class=cl-top><b id=gc-n></b><small id=gc-s></small></div><div id=gc-grid></div>
+        <div class=cl-bar><button id=gc-acc class=ok aria-label=Join>${I.phone}</button><button id=gc-mic aria-label=Mute>${I.mic}</button><button id=gc-cam aria-label=Camera>${I.cam}</button><button id=gc-end class=bad aria-label=Leave>${I.phone}</button></div>`;
+      document.body.append(d); ui = d;
+      d.querySelector('#gc-acc').onclick = () => accept(); d.querySelector('#gc-end').onclick = () => end('', true);
+      d.querySelector('#gc-mic').onclick = e => { c.mute = !c.mute; c.local?.getAudioTracks().forEach(t => t.enabled = !c.mute); e.currentTarget.classList.toggle('off', c.mute); };
+      d.querySelector('#gc-cam').onclick = e => { c.cam = !c.cam; c.local?.getVideoTracks().forEach(t => t.enabled = !c.cam); e.currentTarget.classList.toggle('off', c.cam); };
+      return d; }
+    function tile(id, pk, stream, muted) { const g = build().querySelector('#gc-grid'); let t = g.querySelector(`[data-p="${id}"]`);
+      if (!t) { t = document.createElement('div'); t.className = 'gc-t'; t.dataset.p = id; t.innerHTML = '<i></i><video autoplay playsinline></video><span></span>'; g.append(t);
+        const i = t.querySelector('i'); i.textContent = initials(pk === me ? (profile().name || 'Me') : nameOf(pk)); i.style.background = colorOf(pk); t.querySelector('video').muted = !!muted; }
+      t.querySelector('span').textContent = pk === me ? 'You' : first(pk); if (stream) t.querySelector('video').srcObject = stream; }
+    function paint() { if (!c) return; const d = build(), q = x => d.querySelector(x); d.classList.add('on'); d.classList.toggle('video', !!c.video);
+      if (!c.shown) { c.shown = true; A.calling && A.calling(true); }
+      const live = Object.values(c.peers).filter(p => p.live).length;
+      q('#gc-n').textContent = chatName(c.key);
+      q('#gc-s').textContent = c.state === 'in' ? nameOf(c.from) + ' is calling the group' : live ? `${live + 1} in the call · ${fmt(Math.round((Date.now() - c.t0) / 1000))}` : 'Waiting for others…';
+      q('#gc-acc').style.display = c.state === 'in' ? '' : 'none'; q('#gc-mic').style.display = c.state === 'on' ? '' : 'none'; q('#gc-cam').style.display = c.state === 'on' && c.video ? '' : 'none'; }
+    function drop(pk) { const p = c && c.peers[pk]; if (!p) return; try { p.pc.close(); } catch {} delete c.peers[pk]; ui?.querySelector(`[data-p="${pk}"]`)?.remove(); }
+    function peer(pk) { drop(pk); const pc = new RTCPeerConnection(ice()), p = c.peers[pk] = { pc, live: false };
+      c.local.getTracks().forEach(t => pc.addTrack(t, c.local)); tile(pk, pk);
+      pc.ontrack = e => tile(pk, pk, e.streams[0] || new MediaStream([e.track]));
+      pc.onconnectionstatechange = () => { if (!c || c.peers[pk] !== p) return;
+        if (pc.connectionState === 'connected') { p.live = true; if (!c.t0) c.t0 = Date.now(); c.had = true; clearTimeout(c.ringT); paint(); }
+        else if (pc.connectionState === 'failed') { drop(pk); A.toast('Couldn’t connect to ' + first(pk) + (mode() === 'lan' ? ' — calls over the internet need a helper (Connection → Calls)' : '')); paint(); } };
+      return p; }
+    async function media(video) { try { return await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: video ? { facingMode: 'user' } : false }); }
+      catch { A.toast('Murmur needs microphone' + (video ? ' and camera' : '') + ' access for calls'); return null; } }
+    function begin(st) { c.local = st; c.state = 'on'; c.peers = {}; tile('me', me, st, true); tick = setInterval(paint, 1000); paint(); }
+    async function start(key, video) {
+      if (c || call.active()) return A.toast('You’re already in a call'); const others = members(key); if (!sk || others.length < 2 || others.length > 3) return;
+      if (!window.RTCPeerConnection) return A.toast('Calls aren’t supported on this device'); if (!okRelays()) return A.toast('Murmur isn’t connected yet — see Connection');
+      const st = await media(video); if (!st) return;
+      c = { key, video, id: Math.random().toString(36).slice(2, 10), members: others, from: me }; begin(st);
+      for (const pk of others) sig(pk, { t: 'ginv', v: !!video, g: [me, ...others] });
+      const id = c.id; c.ringT = setTimeout(() => c && c.id === id && !c.had && end('No answer', true), 45000); }
+    async function accept() { if (!c || c.state !== 'in') return; const id = c.id, st = await media(c.video); if (!c || c.id !== id) return st && st.getTracks().forEach(t => t.stop()); if (!st) return end('', true);
+      clearTimeout(c.ringT); begin(st); elsewhere(id); for (const pk of c.members) sig(pk, { t: 'gjoin' });
+      c.ringT = setTimeout(() => c && c.id === id && !c.had && end('Couldn’t connect', true), 30000); }
+    function end(why, tell, other) { if (!c) return; const was = c.state, dur = c.t0 ? Math.round((Date.now() - c.t0) / 1000) : 0;
+      if (tell) { if (was === 'in') elsewhere(c.id); else for (const pk of c.members) sig(pk, { t: 'gleave' }); }
+      clearTimeout(c.ringT); clearInterval(tick); Object.keys(c.peers || {}).forEach(drop); c.local && c.local.getTracks().forEach(t => t.stop());
+      if (!other) { const all = chats(), list = all[c.key] || (all[c.key] = []); list.push({ id: 'c' + Date.now(), sys: true, at: Date.now(), from: 'me', text: 'Group call' + (dur ? ' · ' + fmt(dur) : was === 'in' && !tell ? ' · missed' : '') }); LS.set('chats', all); if (view.open) repaint(); }
+      done.add(c.id); if (c.shown) A.calling && A.calling(false); A.clearNotif && A.clearNotif('call'); if (ui) { ui.classList.remove('on'); ui.querySelector('#gc-grid').textContent = ''; ui.querySelectorAll('.off').forEach(b => b.classList.remove('off')); }
+      c = null; if (why) A.toast(why); }
+    async function remote(pk, j) {
+      if (!j || typeof j.id !== 'string' || j.id.length > 20) return; const known = contacts()[pk];
+      if (j.t === 'ginv') { if (!Array.isArray(j.g) || !j.g.includes(me) || !j.g.includes(pk) || j.g.length < 3 || j.g.length > 4 || j.g.some(x => !/^[0-9a-f]{64}$/.test(x)) || !window.RTCPeerConnection) return;
+        const key = keyOf(j.g); if (!known || known.blocked || known.request || !(groups()[key] || chats()[key])) return;   // only someone you've accepted, in a group you're in
+        if (done.has(j.id) || c || call.active()) return;
+        c = { key, id: j.id, video: !!j.v, state: 'in', from: pk, members: members(key), peers: {} }; paint(); try { navigator.vibrate && navigator.vibrate([300, 200, 300]); } catch {}
+        if (document.visibilityState === 'hidden') A.notify && A.notify({ key: 'call', title: chatName(key), text: 'Group ' + (j.v ? 'video' : 'voice') + ' call — tap to join', count: 1 });
+        c.ringT = setTimeout(() => c && c.state === 'in' && end('', false), 45000); return; }
+      if (!c || c.id !== j.id || !c.members.includes(pk)) return;
+      if (j.t === 'gleave') { if (c.state === 'in') { if (pk === c.from) end('', false); return; } drop(pk); if (c.had && !Object.keys(c.peers).length) return end('Call ended'); return paint(); }
+      if (c.state !== 'on') return; const id = c.id, same = p => c && c.id === id && c.peers[pk] === p;
+      try {
+        if (j.t === 'gjoin') { const p = peer(pk); await p.pc.setLocalDescription(await p.pc.createOffer()); await gather(p.pc); if (same(p)) sig(pk, { t: 'goffer', sdp: p.pc.localDescription.sdp }); }
+        else if (j.t === 'goffer' && typeof j.sdp === 'string' && j.sdp.length < 30000) {
+          const old = c.peers[pk]; if (old && old.pc.signalingState === 'have-local-offer' && me < pk) return;   // we both offered: the lower ID's offer wins
+          const p = peer(pk); await p.pc.setRemoteDescription({ type: 'offer', sdp: j.sdp }); await p.pc.setLocalDescription(await p.pc.createAnswer()); await gather(p.pc); if (same(p)) sig(pk, { t: 'ganswer', sdp: p.pc.localDescription.sdp }); }
+        else if (j.t === 'ganswer' && typeof j.sdp === 'string') { const p = c.peers[pk]; if (p && p.pc.signalingState === 'have-local-offer') await p.pc.setRemoteDescription({ type: 'answer', sdp: j.sdp }); }
+      } catch { drop(pk); paint(); } }
+    const otherDevice = id => { done.add(id); if (c && c.id === id && c.state === 'in') end('', false, true); };
+    return { start, remote, otherDevice, active: () => !!c };
+  })();
+  // ---- Full restore from the 24 words: an encrypted copy of contacts, groups, settings and recent chats is kept on the relays
+  // under a separate key made from your secret key, so nothing public connects it to your Hush ID.
+  const cloud = (() => {
+    const K = 30078, PART = 30000, MAXPARTS = 14; let busy = false, timer = 0;
+    const on = () => prefs().cloudBackup !== false;
+    const key = async () => { const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array([...sk, ...new TextEncoder().encode('hush-backup-v1')]))); return { bsk: d, pk: N.getPublicKey(d) }; };
+    const dev = () => { let d = LS.get('dev', ''); if (!d) LS.set('dev', d = hex(crypto.getRandomValues(new Uint8Array(6)))); return d; };
+    const pipe = async (bytes, T) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new T('gzip'))).arrayBuffer());
+    const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); };
+    const pack = async o => b64(await pipe(new TextEncoder().encode(JSON.stringify(o)), CompressionStream));
+    const unpack = async t => JSON.parse(new TextDecoder().decode(await pipe(Uint8Array.from(atob(t), ch => ch.charCodeAt(0)), DecompressionStream)));
+    /** Newest complete backup on the relays. {asked:false} means no relay answered. */
+    async function fetch() { const k = await key(), got = new Map(); let asked = false;
+      await new Promise(res => { const t = setTimeout(res, 45000); let first = 0; const id = 'bk' + Math.random().toString(36).slice(2, 7);
+        req(id, [{ kinds: [K], authors: [k.pk] }], e => { if (e.pubkey === k.pk) got.set(e.id, e); }, () => { asked = true; if (!first) first = setTimeout(() => { clearTimeout(t); res(); }, 4000); });
+        setTimeout(() => unreq(id), 46000); });
+      const conv = n44().utils.getConversationKey(k.bsk, k.pk), batches = {};
+      for (const e of got.values()) { try { const j = JSON.parse(n44().decrypt(e.content, conv)); if (!j.b) continue; const b = batches[j.b] || (batches[j.b] = { n: j.n, at: e.created_at, parts: [] }); b.parts[j.i] = j.d; } catch {} }
+      for (const b of Object.values(batches).sort((a, b) => b.at - a.at)) { if (b.n === 0) return { asked, data: null, off: true }; if (b.parts.filter(x => x != null).length !== b.n) continue;
+        try { return { asked, data: await unpack(b.parts.slice(0, b.n).join('')) }; } catch {} }
+      return { asked, data: null }; }
+    async function write(parts) { const k = await key(), conv = n44().utils.getConversationKey(k.bsk, k.pk), batch = hex(crypto.getRandomValues(new Uint8Array(6))), at = Math.max(now(), LS.get('bkAt', 0) + 1); LS.set('bkAt', at);
+      const list = parts.length ? parts : [''];
+      list.forEach((d, i) => broadcast(N.finalizeEvent({ kind: K, created_at: at, tags: [['d', 'b' + i]], content: n44().encrypt(JSON.stringify({ b: batch, i, n: parts.length, d }), conv) }, k.bsk))); }
+    async function payload(remote) {
+      const extra = {}; for (const f of hooks.backup) { try { Object.assign(extra, await f()); } catch {} }
+      // Another of my devices may know people or chats this one doesn't: keep theirs too.
+      const other = remote && remote.dev !== dev() ? remote : {};
+      const all = { ...(other.chats || {}) }; for (const [k, l] of Object.entries(chats())) { const m = new Map([...(all[k] || []), ...l].map(x => [x.id, x])); all[k] = [...m.values()].sort((a, b) => a.at - b.at); }
+      const base = { v: 1, dev: dev(), at: Date.now(), pq: pq ? pq.hex : null, contacts: { ...(other.contacts || {}), ...contacts() }, groups: { ...(other.groups || {}), ...groups() },
+        profile: profile().name ? profile() : other.profile || profile(), prefs: prefs(), relays: relays(), hosts: hosts(), extra };
+      for (const keepN of [200, 80, 30, 8, 0]) { const ch = {}; if (keepN) for (const [k, l] of Object.entries(all)) ch[k] = l.filter(m => !m.file && !m.unsent && !m.once && !m.loc).slice(-keepN);
+        const text = await pack({ ...base, chats: ch }); if (text.length <= PART * MAXPARTS) return { base, ch, text }; }
+      const text = await pack({ ...base, extra: {}, chats: {} }); return { base, ch: {}, text }; }
+    async function save(force) {
+      if (busy || !sk || !on() || !okRelays()) return false; busy = true;
+      try { const mine = Object.keys(contacts()).length || Object.keys(chats()).length || profile().name; if (!mine || LS.get('bkWant', false)) return false;   // never replace a backup with an empty one
+        const sigNow = JSON.stringify([contacts(), groups(), profile(), Object.values(chats()).map(l => l.length && l[l.length - 1].id)]);
+        let h = 0; for (let i = 0; i < sigNow.length; i++) h = (h * 31 + sigNow.charCodeAt(i)) | 0;
+        if (!force && (h === LS.get('bkSig', null) || Date.now() - LS.get('bkWhen', 0) < 600e3)) return false;
+        const r = await fetch(); if (!r.asked) return false;
+        const { text } = await payload(r.data); const parts = []; for (let i = 0; i < text.length; i += PART) parts.push(text.slice(i, i + PART));
+        await write(parts); LS.set('bkSig', h); LS.set('bkWhen', Date.now()); return true; }
+      catch (e) { console.warn('backup', e); return false; } finally { busy = false; } }
+    /** After restoring from words: bring everything else back. */
+    async function restore() {
+      if (!LS.get('bkWant', false) || busy || !sk) return; if (!okRelays()) return void setTimeout(restore, 3000); busy = true;
+      try { const r = await fetch(); if (!r.asked) return void setTimeout(restore, 20000);
+        const d = r.data; LS.set('bkWant', false); if (!d) return A.toast('No saved copy was found for these words — add your name, and friends reappear as they message you');
+        LS.set('contacts', { ...(d.contacts || {}), ...contacts() }); LS.set('groups', { ...(d.groups || {}), ...groups() }); if (d.profile && !profile().name) LS.set('profile', d.profile);
+        if (d.prefs) LS.set('prefs', d.prefs); if (Array.isArray(d.relays) && d.relays.length) LS.set('relays', d.relays.filter(u => /^wss:\/\//.test(u)));
+        const all = chats(); for (const [k, l] of Object.entries(d.chats || {})) { const m = new Map([...l, ...(all[k] || [])].map(x => [x.id, x])); all[k] = [...m.values()].sort((a, b) => a.at - b.at); } LS.set('chats', all);
+        if (/^[0-9a-f]+:[0-9a-f]+$/.test(d.pq || '')) { try { await A.secret.set('murmur-pq', d.pq); pq = null; await loadPq(); } catch {} }
+        for (const f of hooks.restore) { try { await f(d.extra || {}); } catch {} }
+        badge(); if (view.open) repaint(); A.toast('Your name, contacts and chats are back'); }
+      catch (e) { console.warn('restore', e); setTimeout(restore, 30000); } finally { busy = false; } }
+    const schedule = () => { if (timer) return; timer = setInterval(() => save(false), 60000); setTimeout(() => restore(), 4000); setTimeout(() => save(false), 90000); };
+    const off = async () => { LS.set('bkSig', null); if (sk && okRelays()) await write([]); };
+    return { save, restore, schedule, off, on };
   })();
   // ---- Connection: what Tor and each relay are doing, in plain words
   const ago = t => { const s = Math.max(1, Math.round((Date.now() - t) / 1000)); return s < 90 ? s + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : Math.round(s / 3600) + ' h'; };
@@ -1475,6 +1619,7 @@ window.HushMsg = function (A) {
       <div class=hm-card><h3>Relays</h3>${rs.map(u => { const [k, t] = relayLine(u); return `<div class=hm-opt>${dot(k)}<div><b>${esc(u.replace(/^wss:\/\//, ''))}</b><small>${esc(t)}</small></div>${RELAYS_DEFAULT.includes(u) ? '' : `<button class="hm-btn ghost" data-rm="${esc(u)}">Remove</button>`}</div>`; }).join('')}
         <div style="display:flex;gap:8px;margin-top:12px"><input class=hm-in id=cn-url placeholder="wss://your-relay.example" style="flex:1;margin:0"><button class=hm-btn id=cn-add>Add</button></div>
         <p style="font-size:12px;margin:10px 0 0">Relays only pass along sealed messages they can’t read. Having several means one going down doesn’t matter.</p></div>
+      <div class=hm-card><h3>When Hush is closed</h3>${A.mobile ? '<p>Calls ring while Hush is open or in the background. If you swipe Hush away from your recent apps, or your phone force-stops it, they can’t reach you.</p>' : `<div class=hm-opt style="margin:0"><div><b>Keep running in the tray</b><small>Closing the window keeps Hush near the clock, so calls and messages still arrive. Quit from that icon.</small></div><button class="hm-btn ${p.keepRunning ? '' : 'ghost'}" id=cn-keep>${p.keepRunning ? 'On' : 'Off'}</button></div>`}</div>
       <div class=hm-card><h3>Calls</h3><p>Voice and video calls are end-to-end encrypted. The ringing travels through Tor like messages, but the call itself goes straight between your devices, so it can’t use Tor. Choose what that reveals:</p>
         ${[['lan', 'Same network only', 'Reveals nothing. Works when you’re both on the same Wi-Fi.'], ['stun', 'Public helper server', 'Works anywhere, but shows your IP address to the person you call and to the helper (Google).'], ['turn', 'My own relay server', 'Works anywhere and hides your IP address from them. You supply a TURN server.']].map(([k, t, d]) => `<div class=hm-opt><div><b>${t}</b><small>${d}</small></div><button class="hm-sw ${(p.callMode || 'lan') === k ? 'on' : ''}" data-cm="${k}" aria-label="${t}"></button></div>`).join('')}
         ${(p.callMode || 'lan') === 'turn' ? `<input class=hm-in id=cn-turn value="${esc(p.turn || '')}" placeholder="turns:turn.example.com:5349" style="margin-top:10px"><input class=hm-in id=cn-tu value="${esc(p.turnUser || '')}" placeholder="Username (if needed)"><input class=hm-in id=cn-tp type=password value="${esc(p.turnPass || '')}" placeholder="Password (if needed)"><button class=hm-btn id=cn-ts>Save server</button>` : ''}</div>
@@ -1482,6 +1627,7 @@ window.HushMsg = function (A) {
     wireCommon(); const q = x => view.el.querySelector(x);
     view.el.querySelectorAll('[data-cm]').forEach(b => b.onclick = () => { LS.set('prefs', { ...prefs(), callMode: b.dataset.cm }); repaint(); });
     q('#cn-ts') && (q('#cn-ts').onclick = () => { const u = q('#cn-turn').value.trim(); if (!/^turns?:[\w.-]+(:\d+)?(\?transport=(udp|tcp))?$/i.test(u)) return A.toast('A relay server looks like turns:host:5349'); LS.set('prefs', { ...prefs(), turn: u, turnUser: q('#cn-tu').value.trim(), turnPass: q('#cn-tp').value }); A.toast('Saved'); });
+    q('#cn-keep') && (q('#cn-keep').onclick = async () => { const on = !prefs().keepRunning; try { await A.inv('keep_running', { on }); } catch (e) { return A.toast('This computer has no tray for Hush to sit in'); } LS.set('prefs', { ...prefs(), keepRunning: on }); repaint(); });
     q('#cn-now').onclick = () => { kick(); A.toast('Reconnecting…'); setTimeout(() => view.screen === 'conn' && repaint(), 1500); };
     q('#cn-id').onclick = async () => { try { await A.inv('tor_new_identity'); } catch {} kick(); A.toast('New Tor circuit'); };
     q('#cn-add').onclick = () => { const v = q('#cn-url').value.trim(); if (!/^wss:\/\/[a-z0-9.-]+(:\d+)?(\/\S*)?$/i.test(v)) return A.toast('A relay address starts with wss://'); if (rs.includes(v)) return A.toast('Already added');

@@ -167,7 +167,7 @@ body.bottom #toast{bottom:auto;top:calc(env(safe-area-inset-top,0px) + 16px)}
 <script src="icons.js"></script>
 <script src="qr.js"></script>
 <script src="extras.js"></script>
-<script src="importer.js"></script><script src="vault.js"></script><script src="vault-ui.js"></script><script src="pdf.js"></script><script src="autopilot.js"></script><script src="gameday.js"></script><script src="brain.js"></script>
+<script src="importer.js"></script><script src="vault.js"></script><script src="vault-ui.js"></script><script src="vault-auto.js"></script><script src="pdf.js"></script><script src="autopilot.js"></script><script src="gameday.js"></script><script src="brain.js"></script>
 <script src="ghost.js"></script>
 <script src="scores.js"></script>
 <script src="guide.js"></script>
@@ -613,7 +613,9 @@ function renderHome(t){const v=$("#view");HX.home(v,{priv:!!t?.priv,icon,long:tr
   bottom:`<p class="hint hx-mute">Swipe the address bar ← → to switch tabs · hold a link to peek · hold a shortcut to edit</p>`,after:loadStats})}
 setInterval(()=>HX.archiveSweep(tabs,cur,id=>closeTab(id)),5*60000);
 setInterval(()=>{HX.destructSweep(tabs,id=>closeTab(id));if(sheet==="switcher")drawSwitcher()},20000);
-HX.syncTabsSource(()=>tabs.filter(t=>!t.priv&&!t.tor).map(t=>({u:t.url,n:t.title})));HX.syncInit(HM);HX.dl.drop({pos:{top:"calc(env(safe-area-inset-top,0px) + 8px)"},suppress:()=>sheet==="downloads",onAll:()=>{drawDownloads();show("downloads")},over:c=>{if(!c){cardHide("dl");return false}if(!overPage())return false;card({id:"dl",top:true,title:c.title,text:c.text,progress:c.progress==null?-2:c.progress,action:c.action,ms:c.ms||0,onTap:c.onTap,onAction:c.onAction});return true}});setInterval(()=>HX.watchSweep(),5*60000);setTimeout(()=>HX.watchSweep(),20000);
+HX.syncTabsSource(()=>tabs.filter(t=>!t.priv&&!t.tor).map(t=>({u:t.url,n:t.title})));HX.syncInit(HM);
+HXVA.init({tab:()=>{const t=T();return overPage()&&t&&/^https?:/.test(t.url)?{id:t.native,url:t.url}:null},query:()=>inv("page_query",{q:"forms"}),fill:it=>inv("page_action",{action:"fill",arg:JSON.stringify({u:it.user,p:it.pass})}),
+  show:c=>card(c),hide:id=>cardHide(id),open:()=>openVault(),toast,murmur:HM.api});HX.dl.drop({pos:{top:"calc(env(safe-area-inset-top,0px) + 8px)"},suppress:()=>sheet==="downloads",onAll:()=>{drawDownloads();show("downloads")},over:c=>{if(!c){cardHide("dl");return false}if(!overPage())return false;card({id:"dl",top:true,title:c.title,text:c.text,progress:c.progress==null?-2:c.progress,action:c.action,ms:c.ms||0,onTap:c.onTap,onAction:c.onAction});return true}});setInterval(()=>HX.watchSweep(),5*60000);setTimeout(()=>HX.watchSweep(),20000);
 function openWatch(){$("#xs").innerHTML=head("Change watch")+'<div id="wx" style="padding:0 4px 20px"></div>';wire($("#xs"));HX.watchPanel($("#wx"),u=>{newTab(false,true);go(u)});show("xs")}
 async function panic(){show(null);try{HM.api.lockNow();EC.close()}catch(e){}
   const gone=tabs.filter(t=>t.priv).map(t=>t.id);for(const id of gone)await closeTab(id).catch(()=>{});if(torOn)inv("tor_new_identity").catch(()=>{});

@@ -30,7 +30,7 @@ class HushMessages : Service() {
         return START_NOT_STICKY
     }
     companion object {
-        const val CH_LIVE = "hush-murmur-live"; const val CH_MSG = "hush-murmur-messages"
+        const val CH_LIVE = "hush-murmur-live"; const val CH_MSG = "hush-murmur-messages"; const val CH_CALL = "hush-murmur-calls"
         fun ensureChannels(c: Context) { if (Build.VERSION.SDK_INT < 26) return
             val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (nm.getNotificationChannel(CH_LIVE) == null) nm.createNotificationChannel(NotificationChannel(CH_LIVE, "Murmur connection", NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) })
@@ -47,7 +47,20 @@ class HushMessages : Service() {
                 .setContentIntent(pi).setAutoCancel(true).setCategory(Notification.CATEGORY_MESSAGE).setWhen(System.currentTimeMillis()).setShowWhen(true)
             if (count > 1) b.setNumber(count)
             @Suppress("DEPRECATION") if (Build.VERSION.SDK_INT < 26) b.setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL)
+            if (key == "call") { ring(c, nm, b, pi); return }
             nm.notify(key.hashCode(), b.build()) } catch (e: Throwable) {} }
+        /** An incoming call: its own channel with the phone's ringtone, repeating until answered or gone, over the lock screen where allowed. */
+        private fun ring(c: Context, nm: NotificationManager, b: Notification.Builder, pi: PendingIntent) {
+            val tone = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+            val buzz = longArrayOf(0, 800, 600, 800, 600)
+            if (Build.VERSION.SDK_INT >= 26) { if (nm.getNotificationChannel(CH_CALL) == null) nm.createNotificationChannel(NotificationChannel(CH_CALL, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
+                    setSound(tone, android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build()); enableVibration(true); vibrationPattern = buzz; lockscreenVisibility = Notification.VISIBILITY_PUBLIC })
+                b.setChannelId(CH_CALL); b.setTimeoutAfter(45000) }
+            else @Suppress("DEPRECATION") { b.setPriority(Notification.PRIORITY_MAX).setSound(tone).setVibrate(buzz) }
+            b.setCategory(Notification.CATEGORY_CALL).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true).setFullScreenIntent(pi, true)
+            val n = b.build(); n.flags = n.flags or Notification.FLAG_INSISTENT
+            nm.notify("call".hashCode(), n)
+        }
         fun clear(c: Context, key: String) { try { (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(key.hashCode()) } catch (e: Throwable) {} }
     }
 }

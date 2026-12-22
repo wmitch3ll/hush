@@ -15,6 +15,8 @@ window.__TAURI__={core:{invoke:async(c,a)=>{
  if(c==='get_state')return JSON.parse(JSON.stringify(STATE)); if(c==='set_setting'){if(a.key.startsWith('ui.'))STATE.settings.ui[a.key.slice(3)]=a.value;return null}
  if(c==='secret_get')return sec()[a.name]||null; if(c==='secret_set'){setSec(a.name,a.value);return null} if(c==='secret_del'){setSec(a.name,null);return null}
  if(c==='native_call'){const x=a.args||{};if(a.cmd==='secretGet')return {value:sec()[x.name]||null};if(a.cmd==='secretSet'){setSec(x.name,x.value);return {}}if(a.cmd==='secretDel'){setSec(x.name,null);return {}}return {}}
+ if(c==='page_query'&&a.q==='forms')return window.__forms||null; if(c==='page_action'){if(a.action==='fill')window.__filled=JSON.parse(a.arg);return null}
+ if(c==='keep_running')return null;
  if(c==='open_tab')return 't'+(++window.__n);
  if(c==='msg_ws_open'){const id=++window.__n;setTimeout(()=>window.__fire({id,t:'open'}),30);return id}
  if(c==='msg_ws_send'){window.__out.push([a.id,JSON.parse(a.data)]);return null}
@@ -128,5 +130,64 @@ with sync_playwright() as p:
     un=lambda pg:pg.evaluate("a=>JSON.parse(localStorage.getItem('hush.msg.unread')||'{}')[a]||0",A); ok('shows unread on both',un(bob)>0 and un(pc)>0,(un(bob),un(pc)))
     bob.evaluate(OPEN_M); bob.evaluate("k=>HM.api.openChat(k)",A); pump(P,1500); ok('reading on the phone clears it on the computer',un(bob)==0 and un(pc)==0,(un(bob),un(pc)))
     pc.evaluate("a=>HM.api.sendTo(a,'from my pc')",A); pump(P,1500); ok('sent from the computer shows on the phone too',ch(bob,A)[-1]['t']=='from my pc' and ch(bob,A)[-1]['f'] in('me',B),ch(bob,A)[-1])
+    # ---- vault: sync between linked devices, sealed with the master password
+    for x in(bob,pc): x.evaluate("async()=>{localStorage.setItem('hush.vault.sync','1');await HXV.create('correct horse battery')}")
+    bob.evaluate("async()=>{await HXV.add({host:'example.com',user:'bob',pass:'s3cret-Pass!'})}"); pump(P,3500)
+    have=lambda pg:pg.evaluate("()=>HXV.all().map(x=>x.host+'|'+x.user+'|'+x.pass)")
+    ok('saved login appears on the linked device',have(pc)==['example.com|bob|s3cret-Pass!'],have(pc))
+    ok('the password never appears in what goes to relays','s3cret' not in json.dumps(events))
+    pc.evaluate("async()=>{const i=HXV.all()[0];await HXV.update(i.id,{pass:'newer-Pass!9'})}"); pump(P,3500); ok('a changed password syncs back',have(bob)==['example.com|bob|newer-Pass!9'],have(bob))
+    bob.evaluate("()=>HXV.lock()"); pc.evaluate("async()=>{await HXV.add({host:'later.org',user:'b',pass:'while-locked-1!'})}"); pump(P,3000)
+    bob.evaluate("async()=>{await HXV.unlock('correct horse battery')}"); pump(P,3500); ok('arrives after unlocking a locked vault',len(have(bob))==2,have(bob))
+    pc.evaluate("async()=>{await HXV.remove(HXV.all().find(x=>x.host==='later.org').id)}"); pump(P,3500); ok('deleting syncs too',len(have(bob))==1,have(bob))
+    # ---- group call: three different people
+    carol=device('mobile.html','carol',True); P.append(carol); carol.evaluate(OPEN_M); carol.wait_for_selector('#hm-go'); carol.evaluate("()=>{const i=document.querySelector('.hm-mur input');i.value='Carol';i.dispatchEvent(new Event('input',{bubbles:true}))}"); carol.click('#hm-go'); pump(P,1500)
+    C=carol.evaluate("HM.api.me()"); ids={'alice':A,'bob':B,'carol':C}
+    for pg,me_ in((alice,A),(bob,B),(carol,C)):
+        others=[x for x in(A,B,C) if x!=me_]
+        pg.evaluate("([o])=>{const c=JSON.parse(localStorage.getItem('hush.msg.contacts')||'{}');for(const k of o){c[k]={...(c[k]||{}),added:1,name:c[k]?.name||'Friend'};delete c[k].request}localStorage.setItem('hush.msg.contacts',JSON.stringify(c));const g=JSON.parse(localStorage.getItem('hush.msg.groups')||'{}');g[[...o].sort().join(',')]={name:'Trio'};localStorage.setItem('hush.msg.groups',JSON.stringify(g))}",[others])
+    pc.evaluate("()=>HM.close()"); key=','.join(sorted([B,C]))
+    alice.evaluate(OPEN_D); alice.evaluate("k=>HM.api.openChat(k)",key); pump(P,800); ok('group has a call button',alice.query_selector('#hm-gcall') is not None)
+    bob.evaluate("()=>{HM.close();show(null)}"); carol.evaluate("()=>{HM.close();show(null)}")
+    alice.click('#hm-gcall'); gtxt=lambda pg:pg.evaluate("()=>document.querySelector('.hm-g.on')?.innerText||''")
+    for _ in range(20):
+        pump(P,500)
+        if gtxt(bob) and gtxt(carol): break
+    ok('group call rings the others','is calling' in gtxt(bob) and 'is calling' in gtxt(carol),(gtxt(bob),gtxt(carol)))
+    bob.click('#gc-acc'); pump(P,4000); carol.click('#gc-acc')
+    for _ in range(30):
+        pump(P,500)
+        if all('3 in the call' in gtxt(x) for x in(alice,bob,carol)): break
+    ok('all three are connected to each other',all('3 in the call' in gtxt(x) for x in(alice,bob,carol)),[gtxt(x) for x in(alice,bob,carol)]); shot(alice,'group')
+    heard=lambda pg:pg.evaluate("()=>[...document.querySelectorAll('.hm-g .gc-t')].filter(t=>t.dataset.p!=='me'&&t.querySelector('video').srcObject?.getAudioTracks().some(a=>a.readyState==='live')).length")
+    ok('everyone hears both others',all(heard(x)==2 for x in(alice,bob,carol)),[heard(x) for x in(alice,bob,carol)])
+    carol.click('#gc-end'); pump(P,2000); ok('one leaving keeps the call going','2 in the call' in gtxt(alice) and '2 in the call' in gtxt(bob) and not gtxt(carol),[gtxt(x) for x in(alice,bob,carol)])
+    alice.click('#gc-end'); pump(P,2000); ok('last one is not left hanging',not gtxt(alice) and not gtxt(bob),[gtxt(alice),gtxt(bob)])
+    # ---- restore everything from the 24 words
+    alice.evaluate(OPEN_D); ok('words backup saved',alice.evaluate("()=>!!document.querySelector('.hm-mur')"))
+    alice.evaluate("()=>{const b=document.querySelector('[data-go=list]');b&&b.click()}"); pump(P,300); alice.evaluate("()=>document.querySelector('[data-go=me]').click()"); pump(P,600); alice.evaluate("()=>document.querySelector('[data-go=backup]').click()"); pump(P,600)
+    alice.click('#hm-cn')
+    for _ in range(40):
+        pump(P,500)
+        if any(e['kind']==30078 for e in events): break
+    saved=[e for e in events if e['kind']==30078]
+    ok('encrypted copy reaches the relay',bool(saved)); ok('copy is not linked to the Hush ID and shows nothing',all(e['pubkey']!=A and A not in json.dumps(e) and 'Alice' not in e['content'] for e in saved))
+    words=alice.evaluate("()=>{const h=JSON.parse(localStorage.getItem('t.sec'))['murmur-key'];return NostrTools.nip06?NostrTools.entropyToMnemonic?.(Uint8Array.from(h.match(/../g),x=>parseInt(x,16)),NostrTools.bip39English):NostrTools.entropyToMnemonic(Uint8Array.from(h.match(/../g),x=>parseInt(x,16)),NostrTools.bip39English)}")
+    new=device('index.html','alice2',False); P.append(new); new.evaluate(OPEN_D); new.wait_for_selector('#hm-go'); new.click('#hm-restore'); new.fill('#hm-rw',words); new.click('#hm-rwo')
+    for _ in range(60):
+        pump(P,500)
+        if new.evaluate("()=>HM.api.profile().name")=='Alice': break
+    ok('words bring back the ID',new.evaluate("HM.api.me()")==A); ok('...the name',new.evaluate("HM.api.profile().name")=='Alice')
+    ok('...contacts and messages',new.evaluate("b=>!!HM.api.contacts()[b]",B) and any(m['t']=='hi Bob' for m in ch(new,B)),ch(new,B)[:3])
+    # ---- vault on a page: offer to fill, then to save
+    pc.evaluate("async()=>{closeDock();closePanel();await openTab('https://example.com/login')}"); pump(P,800)
+    pc.evaluate("()=>{const t=tab(cur);t.url='https://example.com/login';window.__forms=JSON.stringify({host:'evil.test',has:true,user:'',pass:''})}"); pump(P,3500)
+    cards=lambda:pc.evaluate("()=>POP.map(c=>c.title+' | '+c.action)")
+    ok('offers to fill a saved login',any('Sign in to example.com | Fill' in c for c in cards()),cards())
+    pc.evaluate("()=>POP.find(c=>c.id==='vault').onAction()"); pump(P,400); ok('fills only when tapped, with the right login',pc.evaluate('window.__filled')=={'u':'bob','p':'newer-Pass!9'},pc.evaluate('window.__filled'))
+    pc.evaluate("()=>{popClear();window.__forms=JSON.stringify({has:true,user:'second@x.com',pass:'Typed-Pass-77'})}"); pump(P,2500)
+    pc.evaluate("()=>{window.__forms=JSON.stringify({has:false})}"); pump(P,2500)
+    ok('offers to save after signing in',any('Save this login? | Save' in c for c in cards()),cards())
+    pc.evaluate("()=>POP.find(c=>c.id==='vault').onAction()"); pump(P,1500); ok('saved under the real site, not what the page claims','example.com|second@x.com|Typed-Pass-77' in have(pc) and not any('evil' in x for x in have(pc)),have(pc))
     ok('no page errors',not errs,errs[:4]); rej=[r for pg in P for r in pg.evaluate('window.__rej')]; ok('no unhandled errors',not rej,rej[:3])
 srv.kill(); sys.exit(1 if fails else 0)
