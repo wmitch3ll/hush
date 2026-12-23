@@ -9,7 +9,7 @@ MOCK='''
 window.__calls=[];window.__ev={};window.__opened=[];window.__sent=[];window.__n=0;
 try{window.__sec=JSON.parse(localStorage.getItem('t.sec')||'{}')}catch(e){window.__sec={}}
 if(!window.__sec['murmur-key']){window.__sec['murmur-key']='%s';localStorage.setItem('t.sec',JSON.stringify(window.__sec))}
-const STATE={settings:{search:'duckduckgo',custom_search:'',theme:'system',counter:true,ui:{}},bookmarks:[],custom_filters:[],allow_sites:[],site_dark:{},sessions:[]};
+const STATE={settings:{search:'duckduckgo',custom_search:'',theme:'system',counter:true,ui:{toured:'1'}},bookmarks:[],custom_filters:[],allow_sites:[],site_dark:{},sessions:[]};
 window.__TAURI__={core:{invoke:async(c,a)=>{window.__calls.push(c);
  if(c==='get_state')return JSON.parse(JSON.stringify(STATE));
  if(c==='secret_get')return window.__sec[a.name]||null; if(c==='secret_set'){window.__sec[a.name]=a.value;return null}

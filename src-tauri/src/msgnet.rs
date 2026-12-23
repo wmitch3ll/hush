@@ -97,6 +97,41 @@ async fn tls_over_tor(app: &AppHandle, host: &str, port: u16) -> Result<tokio_ru
 }
 /// Minimal HTTPS/1.1 request over Tor (one request per connection). Returns (status, body).
 pub async fn https(app: &AppHandle, method: &str, url: &str, headers: &[(String, String)], body: &[u8], max: usize) -> Result<(u16, Vec<u8>), String> {
+    let limit = std::time::Duration::from_secs(if body.len() > 1 << 20 || max > 8 << 20 { 600 } else { 90 });
+    tokio::time::timeout(limit, request(app, method, url, headers, body, max)).await.map_err(|_| "Timed out over Tor".to_string())?.map(|(s, _, b)| (s, b))
+}
+/// How far this device's clock is from a server's, in seconds (calls and linking codes depend on it being close).
+#[tauri::command]
+pub async fn net_clock(app: AppHandle) -> Result<i64, String> {
+    let (_, head, _) = tokio::time::timeout(std::time::Duration::from_secs(90), request(&app, "HEAD", "https://mastodon.social/", &[], &[], 65_536)).await.map_err(|_| "Timed out over Tor".to_string())??;
+    let date = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("date")).map(|(_, v)| v.trim().to_string())).ok_or("no date in reply")?;
+    let server = http_date(&date).ok_or("unreadable date")?;
+    let mine = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs() as i64;
+    Ok(mine - server)
+}
+/// "Wed, 23 Dec 2026 20:41:07 GMT" -> seconds since 1970.
+fn http_date(s: &str) -> Option<i64> {
+    let p: Vec<&str> = s.split_whitespace().collect();
+    if p.len() < 5 { return None; }
+    let d: i64 = p[1].parse().ok()?;
+    let m = 1 + ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].iter().position(|x| *x == p[2])? as i64;
+    let y: i64 = p[3].parse().ok()?;
+    let t: Vec<i64> = p[4].split(':').filter_map(|x| x.parse().ok()).collect();
+    if t.len() != 3 { return None; }
+    let y = if m <= 2 { y - 1 } else { y };
+    let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+    Some(days * 86400 + t[0] * 3600 + t[1] * 60 + t[2])
+}
+#[cfg(test)] mod clock_tests {
+    #[test] fn reads_http_dates() {
+        assert_eq!(super::http_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(super::http_date("Wed, 23 Dec 2026 20:41:07 GMT"), Some(1798058467));
+        assert_eq!(super::http_date("nonsense"), None);
+    }
+}
+async fn request(app: &AppHandle, method: &str, url: &str, headers: &[(String, String)], body: &[u8], max: usize) -> Result<(u16, String, Vec<u8>), String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let u = url::Url::parse(url).map_err(|e| e.to_string())?;
     if u.scheme() != "https" { return Err("https only".into()); }
@@ -118,6 +153,7 @@ pub async fn https(app: &AppHandle, method: &str, url: &str, headers: &[(String,
     let end = buf.windows(4).position(|w| w == b"\r\n\r\n").ok_or("bad response")?;
     let head = String::from_utf8_lossy(&buf[..end]).to_string();
     let status: u16 = head.split_whitespace().nth(1).and_then(|x| x.parse().ok()).ok_or("bad status")?;
+    if method == "HEAD" { return Ok((status, head, Vec::new())); }
     let lower = head.to_ascii_lowercase();
     let mut rest = buf[end + 4..].to_vec();
     if lower.contains("transfer-encoding: chunked") {
@@ -133,7 +169,7 @@ pub async fn https(app: &AppHandle, method: &str, url: &str, headers: &[(String,
     } else if let Some(cl) = lower.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()) {
         rest.truncate(cl);
     }
-    Ok((status, rest))
+    Ok((status, head, rest))
 }
 async fn put_blob(app: &AppHandle, server: &str, auth: &str, data: &[u8]) -> Result<serde_json::Value, String> {
     if data.len() > 120 << 20 { return Err("file too large".into()); }

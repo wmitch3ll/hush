@@ -3,6 +3,8 @@
 //! Desktop: Tor tabs (their own profile, routed through the proxy). Android: Tor mode (whole app).
 use arti_client::{config::TorClientConfigBuilder, IsolationToken, StreamPrefs, TorClient};
 use parking_lot::Mutex;
+use futures_util::StreamExt;
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::{Arc, LazyLock};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,46 +20,77 @@ fn status(app: &AppHandle, state: &str, msg: &str) {
 }
 
 /// Start Tor (if needed) and return the local SOCKS port. Bootstrapping takes ~5–30 s the first time.
+///
+/// The start-up runs as its own task. Callers only wait for it, so a caller that gives up (a relay connection has a
+/// shorter time limit than Tor's first start) cannot cancel it half way and leave Tor marked "starting" for ever.
 #[tauri::command]
 pub async fn tor_start(app: AppHandle) -> Result<u16, String> {
-    // Several relay connections ask for Tor at once on launch: the first one starts it, the rest wait for that same attempt
-    // (before, they were told "still starting", failed, and backed off for many seconds).
-    let mut waited = false;
-    loop {
-        {
-            let mut t = TOR.lock();
-            if t.client.is_some() && t.port != 0 { return Ok(t.port); }
-            if waited { return Err(LAST_ERR.lock().clone().unwrap_or_else(|| "Couldn’t reach Tor".into())); }
-            if !t.starting { t.starting = true; break; }
+    {
+        let mut t = TOR.lock();
+        if t.client.is_some() && t.port != 0 { return Ok(t.port); }
+        if !t.starting {
+            t.starting = true;
+            *LAST_ERR.lock() = None;
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let r = match tokio::time::timeout(std::time::Duration::from_secs(180), start(&app)).await {
+                    Ok(r) => r,
+                    Err(_) => Err(format!("Tor took too long to connect{} — check your internet connection, VPN, firewall and that the clock is right", LAST_STEP.lock().as_deref().map(|s| format!(" ({s})")).unwrap_or_default())),
+                };
+                if r.is_err() { note_failure(&app); } else { FAILS.store(0, SeqCst); }
+                *LAST_ERR.lock() = r.as_ref().err().cloned();
+                TOR.lock().starting = false;
+                match &r { Ok(_) => status(&app, "ready", "Connected to Tor"), Err(e) => status(&app, "error", e) }
+            });
         }
-        waited = true;
-        while TOR.lock().starting { tokio::time::sleep(std::time::Duration::from_millis(300)).await; }
     }
-    let r = match tokio::time::timeout(std::time::Duration::from_secs(150), start(&app)).await {
-        Ok(r) => r,
-        Err(_) => Err("Tor took too long to connect — check your internet connection, VPN or firewall".to_string()),
-    };
-    *LAST_ERR.lock() = r.as_ref().err().cloned();
-    TOR.lock().starting = false;
-    match &r { Ok(_) => status(&app, "ready", "Connected to Tor"), Err(e) => status(&app, "error", e) }
-    r
+    while TOR.lock().starting { tokio::time::sleep(std::time::Duration::from_millis(300)).await; }
+    let t = TOR.lock();
+    if t.client.is_some() && t.port != 0 { return Ok(t.port); }
+    Err(LAST_ERR.lock().clone().unwrap_or_else(|| "Couldn’t reach Tor".into()))
 }
 static LAST_ERR: LazyLock<Mutex<Option<String>>> = LazyLock::new(Default::default);
+static LAST_STEP: LazyLock<Mutex<Option<String>>> = LazyLock::new(Default::default);
+static FAILS: AtomicU32 = AtomicU32::new(0);
+/// Two failed starts in a row: throw away the downloaded directory cache, in case it is damaged. It is fetched again.
+fn note_failure(app: &AppHandle) {
+    if FAILS.fetch_add(1, SeqCst) >= 1 {
+        if let Ok(d) = app.path().app_data_dir() { let _ = std::fs::remove_dir_all(d.join("tor").join("cache")); }
+        FAILS.store(0, SeqCst);
+    }
+}
 async fn start(app: &AppHandle) -> Result<u16, String> {
     status(app, "starting", "Connecting to the Tor network…");
+    *LAST_STEP.lock() = None;
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?.join("tor");
     let mut cb = TorClientConfigBuilder::from_directories(base.join("state"), base.join("cache"));
     // The folders are inside Hush's own app-data folder; skip Arti's Unix-style permission checks (they fail on Android/Windows).
     cb.storage().permissions().dangerously_trust_everyone();
     let cfg = cb.build().map_err(|e| e.to_string())?;
-    let client = TorClient::create_bootstrapped(cfg).await.map_err(|e| format!("Couldn’t reach Tor: {e}"))?;
+    let client = TorClient::builder().config(cfg).create_unbootstrapped().map_err(|e| format!("Couldn’t start Tor: {e}"))?;
+    let mut progress = client.bootstrap_events();
+    let a = app.clone();
+    let watch = tauri::async_runtime::spawn(async move {
+        let mut shown = 101;
+        while let Some(p) = progress.next().await {
+            let pct = (p.as_frac() * 100.0) as u32;
+            *LAST_STEP.lock() = Some(match p.blocked() { Some(b) => format!("stopped at {pct}%: {b}"), None => format!("reached {pct}%") });
+            if pct != shown { shown = pct; status(&a, "starting", &format!("Connecting to the Tor network… {pct}%")); }
+        }
+    });
+    let done = client.bootstrap().await.map_err(|e| format!("Couldn’t reach Tor: {e}"));
+    watch.abort();
+    done?;
     let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     { let mut t = TOR.lock(); t.client = Some(client); t.port = port; t.iso = Some(IsolationToken::new()); }
     tauri::async_runtime::spawn(async move {
-        while let Ok((sock, peer)) = listener.accept().await {
-            if !peer.ip().is_loopback() { continue; }
-            tokio::spawn(async move { let _ = serve(sock).await; });
+        loop {
+            match listener.accept().await {
+                Ok((sock, peer)) => { if peer.ip().is_loopback() { tokio::spawn(async move { let _ = serve(sock).await; }); } }
+                // One failed accept (out of file handles, a dropped connection) must not close the proxy for good.
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+            }
         }
     });
     Ok(port)
@@ -70,6 +103,7 @@ pub async fn tor_new_identity(app: AppHandle) -> Result<(), String> {
     if t.client.is_none() { return Err("Tor isn’t on".into()); }
     t.iso = Some(IsolationToken::new());
     drop(t);
+    *MSG_ISO.lock() = IsolationToken::new();   // Murmur's connections too (they reconnect on fresh circuits)
     status(&app, "ready", "New identity — reload pages to use it");
     Ok(())
 }
@@ -83,10 +117,10 @@ pub async fn connect(app: &AppHandle, host: &str, port: u16) -> Result<arti_clie
     if TOR.lock().client.is_none() { tor_start(app.clone()).await?; }
     let client = TOR.lock().client.clone().ok_or("Tor isn’t connected")?;
     let mut prefs = StreamPrefs::new();
-    prefs.set_isolation(*MSG_ISO);
+    prefs.set_isolation(*MSG_ISO.lock());
     client.connect_with_prefs((host, port), &prefs).await.map_err(|e| format!("Tor couldn’t reach {host}: {e}"))
 }
-static MSG_ISO: LazyLock<IsolationToken> = LazyLock::new(IsolationToken::new);
+static MSG_ISO: LazyLock<Mutex<IsolationToken>> = LazyLock::new(|| Mutex::new(IsolationToken::new()));
 pub fn port() -> Option<u16> { let t = TOR.lock(); (t.client.is_some() && t.port != 0).then_some(t.port) }
 
 

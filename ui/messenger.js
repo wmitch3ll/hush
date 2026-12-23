@@ -106,7 +106,7 @@ window.HushMsg = function (A) {
     if (started || !sk) return; started = true; setStatus('connecting'); cloud.schedule();
     if (!A.mobile && prefs().keepRunning) A.inv('keep_running', { on: true }).catch(() => {});
     A.listen('msg-ws', ({ payload: p }) => onWs(p));
-    try { A.listen('tor-status', ({ payload: p }) => { torSt = p || torSt; if (view.open && view.screen === 'conn') repaint(); }); } catch {}
+    try { A.listen('tor-status', ({ payload: p }) => { const was = torSt.state; torSt = p || torSt; if (torSt.state === 'ready' && was !== 'ready') setTimeout(kick, 200); if (view.open && view.screen === 'conn') repaint(); }); } catch {}
     for (const u of relays()) openRelay(u);
   }
   // Outbox: every message we publish is kept (as the already-encrypted event) until a relay confirms it, and replayed to each relay
@@ -237,7 +237,7 @@ window.HushMsg = function (A) {
       try { const j = JSON.parse(r.content); const okm = m => m && /^[0-9a-f]{64}$/.test(m.x || '') && /^https:\/\//.test(m.url || '') ? m : null;
         c[r.pubkey] = { ...c[r.pubkey], pq: /^[0-9a-f]{2368}$/.test(j.pq || '') ? j.pq : (c[r.pubkey].pq || null), status: String(j.status || '').slice(0, 80), aura: /^#[0-9a-f]{6}$/i.test(j.aura || '') ? j.aura : '', avatar: okm(j.avatar), banner: okm(j.banner), cardAt: r.created_at,
           ...(c[r.pubkey].named || !j.name ? {} : { name: String(j.name).slice(0, 40) }) }; LS.set('contacts', c); if (view.open) repaint(); } catch {} return; }
-    if (r.kind === K_CALL) { if (mine || now() - r.created_at > 90 || isGroup(key)) return; try { const j = JSON.parse(r.content); if (typeof j.t === 'string' && j.t[0] === 'g') gcall.remote(r.pubkey, j); else call.remote(key, j); } catch {} return; }
+    if (r.kind === K_CALL) { if (mine || now() - r.created_at > 180 || isGroup(key)) return; try { const j = JSON.parse(r.content); if (typeof j.t === 'string' && j.t[0] === 'g') gcall.remote(r.pubkey, j); else call.remote(key, j); } catch {} return; }
     if (r.kind === K_TOG) { if (mine || now() - r.created_at > 120) return; try { together.remote(key, r.pubkey, JSON.parse(r.content)); } catch {} return; }
     if (r.kind === K_TYPING) { if (!mine && now() - r.created_at < 20) { (typing[key] = typing[key] || {})[r.pubkey] = Date.now() + 7000; if (view.open && view.chat === key) paintTyping(); setTimeout(() => view.open && view.chat === key && paintTyping(), 7100); } return; }
     const all = chats(), list = all[key] || (all[key] = []);
@@ -1344,7 +1344,8 @@ window.HushMsg = function (A) {
       const data = { v: 1, key: hex(sk), pq: pq ? pq.hex : null, contacts: contacts(), groups: groups(), profile: profile(), prefs: prefs(), relays: relays(), hosts: hosts(), chats: ch, extra, at: Date.now() };
       const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000)), salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
       const enc = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await pbkdf(code, salt, 300000), new TextEncoder().encode(JSON.stringify(data)));
-      const meta = await uploadEncrypted(new Blob([enc], { type: 'application/octet-stream' }));
+      const file = new Blob([enc], { type: 'application/octet-stream' });
+      const meta = await uploadEncrypted(file).catch(() => new Promise(r => setTimeout(r, 4000)).then(() => uploadEncrypted(file)));   // the first try can run while Tor is still starting
       const exp = now() + 900, link = 'hushlink:' + btoa(JSON.stringify({ u: meta.url, a: meta.alt, k: meta.k, n: meta.nonce, x: meta.x, s: hex(salt), i: hex(iv), e: exp }));
       v.firstChild.innerHTML = `<h3>Link another device</h3><p>On the new device: open Murmur → <b>Link from my other device</b> → scan this, then type the code.</p>
         <div class=hm-qr style="max-width:260px;margin:8px auto">${A.qr ? A.qr(link) : ''}</div><div style="text-align:center;font:700 30px ui-monospace,monospace;letter-spacing:6px;margin:6px 0">${code.slice(0, 3)} ${code.slice(3)}</div>
@@ -1364,9 +1365,11 @@ window.HushMsg = function (A) {
       const b = v.querySelector('#lj-go'), code = v.querySelector('#lj-c').value.replace(/\D/g, ''); let j;
       try { j = JSON.parse(atob(v.querySelector('#lj-l').value.trim().replace(/^hushlink:/, ''))); } catch { return A.toast('That isn’t a Hush link code'); }
       if (code.length !== 6) return A.toast('Type the 6-digit code shown on your other device');
-      if (+j.e < now()) return A.toast('That code expired — make a new one on your other device');
+      if (+j.e + 600 < now()) return A.toast('That code expired — make a new one on your other device');
       b.disabled = true; b.textContent = 'Linking through Tor…';
-      try { const u = await mediaUrl({ url: j.u, alt: j.a || [], k: j.k, nonce: j.n, x: j.x, mime: 'application/octet-stream' }); if (!u) throw new Error('download');
+      try { let u = null; for (let i = 0; i < 3 && !u; i++) { if (i) { b.textContent = 'Trying again…'; await new Promise(r => setTimeout(r, 3000)); }
+          u = await Promise.race([mediaUrl({ url: j.u, alt: j.a || [], k: j.k, nonce: j.n, x: j.x, mime: 'application/octet-stream' }), new Promise(r => setTimeout(() => r(null), 100000))]); }
+        if (!u) throw new Error('download');
         const buf = await (await fetch(u)).arrayBuffer(); let plain;
         try { plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unhex(j.i) }, await pbkdf(code, unhex(j.s), 300000), buf); } catch { throw new Error('code'); }
         const data = JSON.parse(new TextDecoder().decode(plain)); if (!/^[0-9a-f]{64}$/.test(data.key)) throw new Error('bad');
@@ -1442,7 +1445,7 @@ window.HushMsg = function (A) {
       const id = Math.random().toString(36).slice(2, 10); c = { key, id, video, out: true, state: 'out', local: st };
       const pc = c.pc = newPc(); st.getTracks().forEach(t => pc.addTrack(t, st)); build().querySelector('#cl-l').srcObject = st; paint('Calling…');
       try { await pc.setLocalDescription(await pc.createOffer()); await gather(pc); if (!c || c.pc !== pc) return;
-        sig(key, { t: 'offer', id, v: !!video, sdp: pc.localDescription.sdp }); ringT = setTimeout(() => end('No answer', true), 45000);
+        sig(key, { t: 'offer', id, v: !!video, sdp: pc.localDescription.sdp }); ringT = setTimeout(() => end('No answer', true), 60000);
         if (mode() === 'lan' && !prefs().callHint) { LS.set('prefs', { ...prefs(), callHint: 1 }); A.toast('Calls work on the same network. For calls over the internet, pick a helper under Connection → Calls'); }
       } catch (e) { end('Couldn’t start the call'); } }
     async function accept() { if (!c || c.state !== 'in') return; const j = c.offer, st = await media(j.v); if (!st) return end('', true);
@@ -1460,7 +1463,7 @@ window.HushMsg = function (A) {
         ringT = setTimeout(() => c && c.state === 'in' && end('', false), 45000); return; }
       if (j.t === 'end') done.add(j.id);
       if (!c || c.id !== j.id || c.key !== key) return;
-      if (j.t === 'answer' && c.state === 'out' && typeof j.sdp === 'string') { c.state = 'connecting'; paint('Connecting…'); try { await c.pc.setRemoteDescription({ type: 'answer', sdp: j.sdp }); } catch { end('Couldn’t connect', true); } }
+      if (j.t === 'answer' && c.state === 'out' && typeof j.sdp === 'string') { c.state = 'connecting'; paint('Connecting…'); const id = c.id; clearTimeout(ringT); ringT = setTimeout(() => c && c.id === id && c.state !== 'live' && end(mode() === 'lan' ? 'Couldn’t connect — for calls over the internet, choose a helper under Connection → Calls' : 'Couldn’t connect', true), 30000); try { await c.pc.setRemoteDescription({ type: 'answer', sdp: j.sdp }); } catch { end('Couldn’t connect', true); } }
       else if (j.t === 'end') end(c.state === 'in' ? '' : 'Call ended');
       else if (j.t === 'busy') end('They’re on another call'); }
     // One of my other devices answered or declined: stop ringing here, without calling it a missed call.
@@ -1605,17 +1608,54 @@ window.HushMsg = function (A) {
     const off = async () => { LS.set('bkSig', null); if (sk && okRelays()) await write([]); };
     return { save, restore, schedule, off, on };
   })();
+  // ---- Connection check: tries each thing Murmur needs and writes a report that can be copied. No IDs, names or addresses in it.
+  const check = (() => {
+    const wait = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(what || 'timed out')), ms))]);
+    const why = e => String(e && e.message || e).replace(/npub1\w+|[0-9a-f]{32,}|\b\d{1,3}(\.\d{1,3}){3}\b/g, '…').slice(0, 140);
+    const STEPS = [
+      ['Tor', async () => { const t = Date.now(); await wait(A.inv('tor_start'), 200000); return 'connected (' + Math.round((Date.now() - t) / 1000) + ' s)'; }],
+      ['Relays', async () => { kick(); for (let i = 0; i < 40 && okRelays() < relays().length; i++) await new Promise(r => setTimeout(r, 1000));
+        const bad = relays().filter(u => !(conns[u] || {}).open).map(u => u.replace('wss://', '') + ': ' + why((conns[u] || {}).err || 'no answer'));
+        if (!okRelays()) throw new Error('none connected — ' + bad.join('; ')); return okRelays() + ' of ' + relays().length + (bad.length ? ' (' + bad.join('; ') + ')' : ''); }],
+      ['Clock', async () => { const d = await wait(A.inv('net_clock'), 100000); if (Math.abs(d) > 90) throw new Error('this device is ' + Math.abs(d) + ' s ' + (d > 0 ? 'ahead' : 'behind') + ' — set it to update automatically'); return 'correct (within ' + Math.abs(d) + ' s)'; }],
+      ['File transfer (linking, photos)', async () => { const bytes = crypto.getRandomValues(new Uint8Array(96)), t = Date.now(); let err = '';
+        for (const h of hosts().slice(0, 3)) { try { const x = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+          const ev = N.finalizeEvent({ kind: 24242, created_at: now(), content: 'Upload', tags: [['t', 'upload'], ['x', x], ['expiration', String(now() + 300)]] }, N.generateSecretKey());
+          const res = await wait(putBlob(h, btoa(JSON.stringify(ev)), bytes), 60000, 'upload timed out');
+          const back = new Uint8Array(await wait(A.inv('blob_get', { url: res && res.url || h.replace(/\/$/, '') + '/' + x }), 60000, 'download timed out'));
+          if (back.length !== bytes.length || back.some((v, i) => v !== bytes[i])) throw new Error('came back changed'); return 'sent and fetched (' + Math.round((Date.now() - t) / 1000) + ' s)'; }
+          catch (e) { err = h.replace('https://', '') + ': ' + why(e); } }
+        throw new Error(err); }],
+      ['Microphone', async () => { const s = await wait(navigator.mediaDevices.getUserMedia({ audio: true }), 30000); s.getTracks().forEach(t => t.stop()); return 'allowed'; }],
+      ['Camera', async () => { const s = await wait(navigator.mediaDevices.getUserMedia({ video: true }), 30000); s.getTracks().forEach(t => t.stop()); return 'allowed'; }],
+      ['Call path', async () => { const m = prefs().callMode || 'lan', p = prefs(); const pc = new RTCPeerConnection({ iceServers: m === 'turn' && p.turn ? [{ urls: p.turn, username: p.turnUser || undefined, credential: p.turnPass || undefined }] : m === 'stun' ? [{ urls: 'stun:stun.l.google.com:19302' }] : [] });
+        const types = new Set(); pc.onicecandidate = e => { if (e.candidate) types.add((e.candidate.candidate.match(/ typ (\w+)/) || [])[1]); };
+        try { pc.createDataChannel('c'); await pc.setLocalDescription(await pc.createOffer()); await new Promise(r => setTimeout(r, 6000)); } finally { pc.close(); }
+        if (m === 'turn' && !types.has('relay')) throw new Error('your relay server didn’t answer'); if (m === 'stun' && !types.has('srflx')) throw new Error('the public helper didn’t answer'); if (!types.size) throw new Error('no network path found');
+        return m === 'lan' ? 'same network only — calls from another network will not connect' : m === 'stun' ? 'public helper answers' : 'your relay answers'; }],
+    ];
+    function open() {
+      const v = overlay('<h3>Connection check</h3><p>This takes a minute or two. You may be asked to allow the microphone and camera.</p><div id=ck></div><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="hm-btn ghost" data-x>Close</button><button class=hm-btn id=ck-copy disabled>Copy report</button></div>');
+      const box = v.querySelector('#ck'), out = ['Hush connection check · ' + (A.mobile ? 'Android' : (navigator.userAgent.includes('Windows') ? 'Windows' : 'computer')) + ' · ' + new Date().toISOString().slice(0, 16)];
+      const copy = v.querySelector('#ck-copy'); copy.onclick = async () => { try { await navigator.clipboard.writeText(out.join('\n')); A.toast('Report copied'); } catch { prompt('Report', out.join(' | ')); } };
+      (async () => { for (const [name, run] of STEPS) { if (!v.isConnected) return; const row = document.createElement('div'); row.className = 'hm-opt ck-row'; row.innerHTML = '<i class="hm-dot mid"></i><div><b></b><small>Checking…</small></div>'; row.querySelector('b').textContent = name; box.append(row);
+          let ok = true, msg; try { msg = await run(); } catch (e) { ok = false; msg = why(e); }
+          row.querySelector('.hm-dot').className = 'hm-dot ' + (ok ? 'on' : 'bad'); row.querySelector('small').textContent = msg; out.push((ok ? 'OK    ' : 'FAIL  ') + name + ': ' + msg); }
+        copy.disabled = false; })();
+    }
+    return { open };
+  })();
   // ---- Connection: what Tor and each relay are doing, in plain words
   const ago = t => { const s = Math.max(1, Math.round((Date.now() - t) / 1000)); return s < 90 ? s + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : Math.round(s / 3600) + ' h'; };
   function relayLine(u) { const c = conns[u] || {}; return c.open ? ['on', 'Connected' + (c.at ? ' for ' + ago(c.at) : '')] : c.err ? ['bad', 'Can’t connect — ' + String(c.err).replace(/^.*?: /, '').slice(0, 90) + ' · retrying'] : ['mid', 'Connecting…']; }
   function drawConn() {
-    const rs = relays(), n = okRelays(), waiting = Object.keys(outbox()).length, tor = torSt.state === 'ready' || n > 0 ? ['on', 'Connected to Tor'] : torSt.state === 'error' ? ['bad', 'Tor can’t connect — ' + (torSt.msg || lastErr || 'check your internet, VPN or firewall')] : ['mid', 'Starting Tor… the first time can take up to a minute'];
+    const rs = relays(), n = okRelays(), waiting = Object.keys(outbox()).length, tor = torSt.state === 'ready' || n > 0 ? ['on', 'Connected to Tor'] : torSt.state === 'error' ? ['bad', 'Tor can’t connect — ' + (torSt.msg || lastErr || 'check your internet, VPN or firewall')] : ['mid', torSt.state === 'starting' && torSt.msg ? torSt.msg : 'Starting Tor… the first time can take up to a minute'];
     const dot = k => `<i class="hm-dot ${k}"></i>`;
     const p = prefs();
     view.el.innerHTML = `<div class="hm hm-mur">${head('Connection', '', `<button class=hm-ib data-go=me aria-label=Back>${I.back}</button>`)}<div class=hm-body>
       <div class=hm-card><div class=hm-opt style="margin:0">${dot(tor[0])}<div><b>Tor</b><small>${esc(tor[1])}</small></div></div>
         <div class=hm-opt>${dot(n ? 'on' : 'bad')}<div><b>${n} of ${rs.length} relays online</b><small>${n ? 'Messages are flowing' : 'Nothing can be sent or received until one connects'}${waiting ? ` · ${waiting} message${waiting > 1 ? 's' : ''} waiting to send` : ''}</small></div></div>
-        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class=hm-btn id=cn-now>Reconnect now</button><button class="hm-btn ghost" id=cn-id>New Tor circuit</button></div></div>
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class=hm-btn id=cn-now>Reconnect now</button><button class="hm-btn ghost" id=cn-id>New Tor circuit</button><button class="hm-btn ghost" id=cn-check>Run a check</button></div></div>
       <div class=hm-card><h3>Relays</h3>${rs.map(u => { const [k, t] = relayLine(u); return `<div class=hm-opt>${dot(k)}<div><b>${esc(u.replace(/^wss:\/\//, ''))}</b><small>${esc(t)}</small></div>${RELAYS_DEFAULT.includes(u) ? '' : `<button class="hm-btn ghost" data-rm="${esc(u)}">Remove</button>`}</div>`; }).join('')}
         <div style="display:flex;gap:8px;margin-top:12px"><input class=hm-in id=cn-url placeholder="wss://your-relay.example" style="flex:1;margin:0"><button class=hm-btn id=cn-add>Add</button></div>
         <p style="font-size:12px;margin:10px 0 0">Relays only pass along sealed messages they can’t read. Having several means one going down doesn’t matter.</p></div>
@@ -1628,6 +1668,7 @@ window.HushMsg = function (A) {
     view.el.querySelectorAll('[data-cm]').forEach(b => b.onclick = () => { LS.set('prefs', { ...prefs(), callMode: b.dataset.cm }); repaint(); });
     q('#cn-ts') && (q('#cn-ts').onclick = () => { const u = q('#cn-turn').value.trim(); if (!/^turns?:[\w.-]+(:\d+)?(\?transport=(udp|tcp))?$/i.test(u)) return A.toast('A relay server looks like turns:host:5349'); LS.set('prefs', { ...prefs(), turn: u, turnUser: q('#cn-tu').value.trim(), turnPass: q('#cn-tp').value }); A.toast('Saved'); });
     q('#cn-keep') && (q('#cn-keep').onclick = async () => { const on = !prefs().keepRunning; try { await A.inv('keep_running', { on }); } catch (e) { return A.toast('This computer has no tray for Hush to sit in'); } LS.set('prefs', { ...prefs(), keepRunning: on }); repaint(); });
+    q('#cn-check').onclick = () => check.open();
     q('#cn-now').onclick = () => { kick(); A.toast('Reconnecting…'); setTimeout(() => view.screen === 'conn' && repaint(), 1500); };
     q('#cn-id').onclick = async () => { try { await A.inv('tor_new_identity'); } catch {} kick(); A.toast('New Tor circuit'); };
     q('#cn-add').onclick = () => { const v = q('#cn-url').value.trim(); if (!/^wss:\/\/[a-z0-9.-]+(:\d+)?(\/\S*)?$/i.test(v)) return A.toast('A relay address starts with wss://'); if (rs.includes(v)) return A.toast('Already added');

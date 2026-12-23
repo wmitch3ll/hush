@@ -167,7 +167,7 @@ body.bottom #toast{bottom:auto;top:calc(env(safe-area-inset-top,0px) + 16px)}
 <script src="icons.js"></script>
 <script src="qr.js"></script>
 <script src="extras.js"></script>
-<script src="importer.js"></script><script src="vault.js"></script><script src="vault-ui.js"></script><script src="vault-auto.js"></script><script src="pdf.js"></script><script src="autopilot.js"></script><script src="gameday.js"></script><script src="brain.js"></script>
+<script src="importer.js"></script><script src="vault.js"></script><script src="vault-ui.js"></script><script src="vault-auto.js"></script><script src="welcome.js"></script><script src="pdf.js"></script><script src="autopilot.js"></script><script src="gameday.js"></script><script src="brain.js"></script>
 <script src="ghost.js"></script>
 <script src="scores.js"></script>
 <script src="guide.js"></script>
@@ -282,7 +282,9 @@ function syncNative(){const t=T();inv("switch_tab",{label:(!sheet||dock)&&!typin
 const overPage=()=>{const t=T();return (!sheet||!!dock)&&!typing&&!touring&&!calling&&!!(t&&t.native)&&!document.querySelector(".act.on")};
 const cardH={};function card(o){cardH[o.id]=o;const {onTap,onAction,...x}=o;native("card",x).catch(()=>{})}
 const cardHide=id=>{if(cardH[id]){delete cardH[id];native("card",{id,show:false}).catch(()=>{})}};
-// Hands-on welcome walkthrough (coach.js): you do each thing for real; the page itself is hidden while it runs.
+function welcome(){touring=true;show(null);syncNative();HUSH_WELCOME.show({engine:state.settings.search,setEngine:v=>inv("set_setting",{key:"search",value:v}).then(()=>loadState()).catch(()=>{}),
+  importStuff:()=>openVault(true),tour:()=>setTimeout(startTour,50),done:()=>{touring=false;setPref("toured","1");syncNative()}})}
+// Hands-on tour, offered from the welcome screen and settings (coach.js): you do each thing for real; the page itself is hidden while it runs.
 async function tourVideos(){const U1="https://m.youtube.com/watch?v=dQw4w9WgXcQ",U2="https://m.youtube.com/watch?v=jNQXAC9IVRw";
   splitClose();await go(U1);const keep=cur,t=newTab(false,true,true);t.url=U2;cur=keep;
   t.native=await inv("open_tab",{input:U2,space:spaceOf(t.ws)});await inv("switch_tab",{label:T().native||"none"});render()}
@@ -554,7 +556,7 @@ function msgBanner(m){if(overPage()){vibe();card({id:"msg",title:m.name,text:m.t
  el.addEventListener("pointermove",e=>{if(y0!=null&&y0-e.clientY>24){y0=null;el.classList.remove("on")}});
  el.addEventListener("pointerup",e=>{if(y0!=null&&Math.abs(e.clientY-y0)<10){el.classList.remove("on");openMsgs(bnKey)}y0=null})}
 
-function openMsgs(chat){native("bubble",{show:false}).catch(()=>{});show("msgs");HM.open($("#msgs"),typeof chat==="string"?chat:null)}
+function openMsgs(chat){HUSH_WELCOME.used("msg");native("bubble",{show:false}).catch(()=>{});show("msgs");HM.open($("#msgs"),typeof chat==="string"?chat:null)}
 const EC=HushEcho({haptic:vibe,M:HM.api,toast,mobile:true,page:()=>{const t=T();return t&&t.native&&!t.priv&&/^https?:/.test(t.url)?{url:t.url}:null},open:u=>{show(null);newTab(false,true);go(u)},close:()=>{EC.close();show(null)},openMurmur:pk=>{EC.close();openMsgs(pk||null)},badge:n=>{}});
 // Problem reports: add what happened to the videos (mini player / tab / split panes) — events only, no addresses.
 const withMedia=o=>native("mediaLog").then(m=>{for(const k in m||{}){const v=String(m[k]||"").replace(/^"|"$/g,"");if(v)o["Video log ("+k+")"]=v}return o}).catch(()=>o);
@@ -567,7 +569,7 @@ $("#reachveil").onclick=()=>setReach(false);
     if(Date.now()-t0<600&&dx<50){if(dy>56&&!on)setReach(true);else if(dy<-56&&on)setReach(false)}},{passive:true})})();
 function drawPrivacy(){const el=$("#privacy");el.innerHTML=head("Privacy report")+'<div id="pvb"></div>';wire(el);
   HX.privacyReport($("#pvb"),{perms:()=>native("allSitePerms").then(r=>(r&&r.list)||[]),resetPerm:h=>native("resetSitePerms",{host:h})})}
-function openEcho(){show("echos");EC.open($("#echos"))}
+function openEcho(){HUSH_WELCOME.used("echo");show("echos");EC.open($("#echos"))}
 // Side panel: Murmur, Echo or your Notes in the bottom half while the page stays usable above it.
 function openDock(kind){const id=kind==="echo"?"echos":"msgs";if(dock&&dock!==id){$("#"+dock).classList.remove("dock");dock=null}
   show(id);dock=id;$("#"+id).classList.add("dock");
@@ -744,7 +746,7 @@ function openReport(){const x=$("#xs");x.innerHTML="";x.style.padding="0";const 
     info:()=>withMedia({"Hush":"build "+(window.__hushBuild||"?")+" (Android)",Device:navigator.userAgent.replace(/^.*?\(|\).*$/g,"").slice(0,80),Screen:innerWidth+"×"+innerHeight+" @"+devicePixelRatio+"x",Tor:torOn?"on":"off","Split screen":splitSet.size?(splitSet.size+1)+" tabs, "+(pref("split_mode")||"grid"):"off",Tabs:tabs.length,"Background play":pref("bg_play")!=="false"?"on":"off"}),
     send:async t=>{const dev=HM.api.parseId(HX.devId());if(!dev){toast("Reporting isn’t set up in this build yet");return false}
       if(!(await HM.api.ready())){toast("First, make your free Hush ID — it takes 10 seconds");openMsgs();return "setup"}return HM.api.sendTo(dev,t)}});show("xs")}
-function openAssistant(run){const x=$("#xs");x.innerHTML="";x.style.padding="0";const d=document.createElement("div");d.style.cssText="flex:1;min-height:0;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px)";x.append(d);
+function openAssistant(run){HUSH_WELCOME.used("ai");const x=$("#xs");x.innerHTML="";x.style.padding="0";const d=document.createElement("div");d.style.cssText="flex:1;min-height:0;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px)";x.append(d);
   const restore=()=>{x.style.padding=""};const obs=new MutationObserver(()=>{if(!x.classList.contains("on")){restore();obs.disconnect()}});obs.observe(x,{attributes:true,attributeFilter:["class"]});
   HX.assistant(d,{pageText:()=>native("pageText").then(r=>r&&r.text||""),pageInfo:()=>{const t=T();return t&&/^https?:/.test(t.url)&&!t.priv?{host:hostOf(t.url).replace(/^www\./,"")}:null},close:()=>show(null),run});show("xs")}
 async function openPdf(d){const x=$("#xs");x.innerHTML="";x.style.padding="0";const box=document.createElement("div");box.style.cssText="flex:1;min-height:0;position:relative;padding-top:env(safe-area-inset-top,0px)";x.append(box);
@@ -962,7 +964,7 @@ async function loadState(first){try{state=await inv("get_state");state.settings.
   if(first&&pref("restore")==="on"&&state.session?.length){tabs=[];state.session.forEach(s=>tabs.push({id:nid++,native:null,url:s.url,title:"",priv:false,ws:wsList().includes(s.ws)?s.ws:curWs(),canBack:false,canFwd:false}));
     const last=inWs().at(-1);if(last){cur=last.id;openNative(last)}else newTab(false,true);toast("Restored "+state.session.length+" tabs")}
   render()}
-newTab(false,true);render();loadState(true).then(()=>{handleIncoming();if(!state.settings.ui?.toured)setTimeout(startTour,600)});
+newTab(false,true);render();loadState(true).then(()=>{handleIncoming();if(!state.settings.ui?.toured)setTimeout(welcome,300)});
 
 setTimeout(()=>{try{splitMode()}catch(e){}},1500);
 

@@ -163,7 +163,7 @@ kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-radius:
 <script src="icons.js"></script>
 <script src="qr.js"></script>
 <script src="extras.js"></script>
-<script src="importer.js"></script><script src="vault.js"></script><script src="vault-ui.js"></script><script src="vault-auto.js"></script><script src="pdf.js"></script><script src="autopilot.js"></script><script src="gameday.js"></script><script src="brain.js"></script>
+<script src="importer.js"></script><script src="vault.js"></script><script src="vault-ui.js"></script><script src="vault-auto.js"></script><script src="welcome.js"></script><script src="pdf.js"></script><script src="autopilot.js"></script><script src="gameday.js"></script><script src="brain.js"></script>
 <script src="ghost.js"></script>
 <script src="scores.js"></script>
 <script src="guide.js"></script>
@@ -340,7 +340,9 @@ function popHide(id){const i=POP.findIndex(x=>x.id==id);if(i<0)return;clearTimeo
 function popClear(){POP.forEach(c=>clearTimeout(c.t));POP.length=0;popDraw()}
 T.event.listen('pop-action',({payload:a})=>{if(a.a=='ready'){if(popDraw.last&&POP.length)T.event.emitTo('pop','pop-state',popDraw.last).catch(()=>{});return}
   const c=POP.find(x=>x.id==a.id);if(!c)return;if(a.a=='action'&&c.onAction){popHide(c.id);c.onAction()}else if(a.a=='close'||!c.onTap){popHide(c.id);c.onClose&&c.onClose()}else{popHide(c.id);c.onTap()}});
-// Hands-on welcome walkthrough (coach.js): you do each thing for real; the page is hidden while it runs.
+function welcome(){touring=true;closePanel(true);sync();HUSH_WELCOME.show({engine:state.settings.search,setEngine:v=>inv('set_setting',{key:'search',value:v}).then(()=>loadState()).catch(()=>{}),
+  importStuff:()=>{openPanel('vault');setTimeout(()=>document.querySelector('#vxh [data-v=import]')?.click(),400)},tour:()=>setTimeout(startTour,50),done:()=>{touring=false;setPref('toured','1');sync();draw()}})}
+// Hands-on tour, offered from the welcome screen and settings (coach.js): you do each thing for real; the page is hidden while it runs.
 function startTour(){touring=true;closePanel(true);sync();const u0=(tab(cur)||{}).url||'',tor0=tabs.filter(t=>t.tor).length;
   const fin=()=>{touring=false;setPref('toured','1');closePanel(true);sync();draw()};
   HUSH_COACH.run([
@@ -691,7 +693,7 @@ const TB_DEF='listen,boostb,snap,read,pick';
 const tbHidden=()=>new Set((state.settings.ui.tb_hide??TB_DEF).split(',').filter(Boolean));
 function applyToolbar(){const h=tbHidden();for(const [id] of TB){const e=$('#'+id);if(e)e.classList.toggle('tbhide',h.has(id))}}
 $('#more').onclick=()=>panel=='more'?closePanel():openPanel('more');
-function openDock(t){if(t=='downloads'||t=='reading'){openPanel(t);return}closePanel(true);
+function openDock(t){HUSH_WELCOME.used(t=='murmur'?'msg':t);if(t=='downloads'||t=='reading'){openPanel(t);return}closePanel(true);
   if(dockTab==t){return}HM.close();EC.close();dockTab=t;$('#dock').classList.add('on');
   document.querySelectorAll('#dockh [data-hub]').forEach(b=>b.classList.toggle('on',b.dataset.hub==t));
   const b=$('#dockb');b.innerHTML='<div id=dockv></div>';layout(true);
@@ -1029,7 +1031,7 @@ async function loadState(first){try{state=await inv('get_state');state.settings.
   if(first&&pref('restore')=='on'&&state.session?.length&&!tabs.length){for(const t of state.session){const ess=(t.ws||'').startsWith('★'),w=ess?t.ws.slice(1):t.ws;await openTab(t.url,{ws:wsList().includes(w)?w:curWs(),quiet:true,background:true});if(ess&&tabs.length)tabs[tabs.length-1].ess=true}
     const last=inWs().at(-1);if(last)select(last.id);toast('Restored '+state.session.length+' tabs')}
 }catch(e){console.error(e)}}
-layout(true);draw();loadState(true).then(()=>{if(!state.settings.ui.toured)setTimeout(startTour,600)});$('#bar').focus();
+layout(true);draw();loadState(true).then(()=>{if(!state.settings.ui.toured)setTimeout(welcome,300)});$('#bar').focus();
 
 setTimeout(()=>{try{splitModeSync()}catch(e){}},1500);
 

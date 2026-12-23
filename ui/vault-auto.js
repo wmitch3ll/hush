@@ -23,10 +23,12 @@
     }
     let pending = null;
     async function look() {
-      if (busy || document.visibilityState === 'hidden' || !on('offer', '1') || !V.exists()) return; const t = current(); if (!t) return;
+      if (busy || document.visibilityState === 'hidden' || !on('offer', '1')) return; const t = current(); if (!t) return;
+      if (!V.exists() && localStorage.getItem('hush.vault.hinted')) return;
       if (t.id !== tabId) { tabId = t.id; seen = null; miss = 0; o.hide('vault'); }
       busy = true;
       try { const f = JSON.parse(await o.query()); const now = current(); if (!now || now.id !== t.id || now.url !== t.url) return;
+        if (!V.exists()) { if (f && f.has && f.pass) { localStorage.setItem('hush.vault.hinted', '1'); o.show({ id: 'vault', title: 'Save your logins?', text: 'Vault keeps them encrypted on this device', action: 'Set up', ms: 15000, onAction: o.open }); } return; }
         if (f && f.has) { miss = 0;
           if (f.pass) seen = { host: t.host, user: String(f.user || '').slice(0, 200), pass: String(f.pass).slice(0, 500), at: Date.now() };
           else offerFill(t);
