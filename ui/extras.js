@@ -242,8 +242,13 @@ window.HushX = function (A) {
        ['DR', 'Right-drag ↓ then →  (L shape)', 'reopen'], ['UD', 'Right-drag ↑ then ↓', 'reload'], ['RL', 'Right-drag → then ←', 'top'], ['LR', 'Right-drag ← then →', 'bottom'],
        ['TL', 'Touchscreen: two fingers ←', 'back'], ['TR', 'Touchscreen: two fingers →', 'forward']];
   const slotPref = g => 'g_' + g.toLowerCase();
+  let GEST = [];
   function gesture(ev) {
     const id = ev.action || (() => { const sl = SLOTS.find(x => x[0] === ev.g); return sl ? (A.pref(slotPref(sl[0])) || sl[2]) : null; })();
+    // Any page can imitate a gesture, so an action asked for by name must be on your quick wheel (or be the reader's Summary button),
+    // and a page can't fire them in a stream.
+    if (ev.action && ev.action !== 'summarize' && !(A.pref('wheel') || WHEEL_DEF).split(',').includes(ev.action)) return;
+    const t = Date.now(); GEST = GEST.filter(x => t - x < 4000); if (GEST.length >= 4) return; GEST.push(t);
     if (id && id !== 'none' && ACTIONS[id]) { A.toast(ACTIONS[id]); A.act(id); }
   }
   const WHEEL_DEF = 'back,forward,reload,newtab,closetab,screenshot';
@@ -298,7 +303,7 @@ window.HushX = function (A) {
   async function watchSweep(force) {
     if (watching) return; watching = true; const list = watches(); let n = 0;
     for (const w of list) { if (!force && Date.now() - (w.checked || 0) < 30 * 60e3) continue;
-      try { const now = await A.inv('watch_check', { url: w.url, sel: w.sel }); w.checked = Date.now();
+      try { const now = await A.inv('watch_check', { url: w.url, sel: w.sel, tor: !!(w.tor || (A.torOn && A.torOn())) }); w.checked = Date.now();
         if (now == null) w.missing = true;
         else { w.missing = false; if (now !== w.last) { w.prev = w.last; w.last = now; w.changed = true; w.at = Date.now(); n++; A.toast('Changed on ' + host(w.url) + ': ' + now.slice(0, 60)); } } } catch (e) { w.err = String(e); } }
     LS.set('watch', list); watching = false; return n; }
@@ -719,7 +724,7 @@ window.HushX = function (A) {
   };
   const dlRow = (d, compact) => { const e = dlExt(d.name), pct = d.total ? Math.min(100, Math.round(d.bytes / d.total * 100)) : null, act = d.state === 'active' || d.state === 'paused';
     const meta = dlMeta(d);
-    return `<div class="dl-r ${d.state}" data-k="${esc(d.key)}"><i class=dl-c style="--c:${dlColor(e)}">${esc(e.slice(0, 4))}</i><div class=dl-t><b title="${esc(d.name)}">${esc(d.name)}</b>
+    return `<div class="dl-r ${esc(d.state)}" data-k="${esc(d.key)}"><i class=dl-c style="--c:${dlColor(e)}">${esc(e.slice(0, 4))}</i><div class=dl-t><b title="${esc(d.name)}">${esc(d.name)}</b>
       ${act ? `<div class=dl-bar><span style="width:${pct == null ? 38 : pct}%" class="${pct == null ? 'ind' : ''}"></span></div>` : ''}<small>${esc(meta)}</small></div>
       <div class=dl-a>${act ? (A.dlCancel && d.id ? `<button data-a=cancel title="Cancel" aria-label="Cancel">✕</button>` : '') : d.state === 'done' ? `<button data-a=open title="${dlRisky(d.name) && !A.mobile ? 'Show in folder' : 'Open'}">${dlRisky(d.name) && !A.mobile ? 'Folder' : 'Open'}</button>${!compact && !A.mobile ? '<button data-a=show title="Show in folder">Folder</button>' : ''}` : ''}${!act && !compact ? '<button data-a=rm title="Remove from list" aria-label="Remove">✕</button>' : ''}</div></div>`; };
   function dlAct(k, a) { const d = DL.items.find(x => x.key === k); if (!d) return;

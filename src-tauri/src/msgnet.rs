@@ -37,7 +37,10 @@ pub async fn msg_ws_open(app: AppHandle, url: String) -> Result<u32, String> {
                 .with_root_certificates(roots).with_no_client_auth();
             let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|e| e.to_string())?;
             let tls = tokio_rustls::TlsConnector::from(Arc::new(cfg)).connect(name, tor).await.map_err(|e| format!("TLS: {e}"))?;
-            let (ws, _) = tokio_tungstenite::client_async(url.as_str(), tls).await.map_err(|e| format!("WebSocket: {e}"))?;
+            // A relay must not be able to fill the memory with one giant message (the default allows 64 MB).
+            let mut limits = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+            limits.max_message_size = Some(2 << 20); limits.max_frame_size = Some(2 << 20);
+            let (ws, _) = tokio_tungstenite::client_async_with_config(url.as_str(), tls, Some(limits)).await.map_err(|e| format!("WebSocket: {e}"))?;
             Ok::<_, String>(ws)
             };
             let ws = tokio::time::timeout(std::time::Duration::from_secs(75), up).await.map_err(|_| "Timed out reaching the relay through Tor".to_string())??;
@@ -150,26 +153,62 @@ async fn request(app: &AppHandle, method: &str, url: &str, headers: &[(String, S
         match s.read(&mut chunk).await { Ok(0) => break, Ok(n) => { buf.extend_from_slice(&chunk[..n]); if buf.len() > max + 64 * 1024 { return Err("response too large".into()); } }
             Err(e) if buf.is_empty() => return Err(e.to_string()), Err(_) => break }   // some servers drop TLS without close_notify
     }
+    parse_response(&buf, method == "HEAD")
+}
+/// Split a raw HTTP reply into (status, headers, body). The bytes come from servers a stranger may have chosen, and a release build
+/// stops completely on a panic, so nothing in here may index or add without checking.
+fn parse_response(buf: &[u8], head_only: bool) -> Result<(u16, String, Vec<u8>), String> {
     let end = buf.windows(4).position(|w| w == b"\r\n\r\n").ok_or("bad response")?;
     let head = String::from_utf8_lossy(&buf[..end]).to_string();
     let status: u16 = head.split_whitespace().nth(1).and_then(|x| x.parse().ok()).ok_or("bad status")?;
-    if method == "HEAD" { return Ok((status, head, Vec::new())); }
+    if head_only { return Ok((status, head, Vec::new())); }
     let lower = head.to_ascii_lowercase();
-    let mut rest = buf[end + 4..].to_vec();
+    let mut rest = buf.get(end + 4..).unwrap_or_default().to_vec();
     if lower.contains("transfer-encoding: chunked") {
-        let mut out = Vec::new(); let mut i = 0;
+        let mut out = Vec::new(); let mut left: &[u8] = &rest;
         loop {
-            let nl = rest[i..].windows(2).position(|w| w == b"\r\n").ok_or("bad chunk")? + i;
-            let n = usize::from_str_radix(String::from_utf8_lossy(&rest[i..nl]).split(';').next().unwrap_or("0").trim(), 16).map_err(|e| e.to_string())?;
+            let nl = left.windows(2).position(|w| w == b"\r\n").ok_or("bad chunk")?;
+            let n = usize::from_str_radix(String::from_utf8_lossy(&left[..nl]).split(';').next().unwrap_or("0").trim(), 16).map_err(|e| e.to_string())?;
             if n == 0 { break; }
-            let st = nl + 2; if st + n > rest.len() { return Err("truncated".into()); }
-            out.extend_from_slice(&rest[st..st + n]); i = st + n + 2;
+            left = &left[nl + 2..];
+            out.extend_from_slice(left.get(..n).ok_or("truncated")?);
+            left = left.get(n..).and_then(|l| l.get(2..)).ok_or("truncated")?;
         }
         rest = out;
     } else if let Some(cl) = lower.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()) {
         rest.truncate(cl);
     }
     Ok((status, head, rest))
+}
+#[cfg(test)] mod hostile_reply_tests {
+    use super::*;
+    #[test] fn a_huge_chunk_size_is_an_error_not_a_crash() {
+        for n in ["ffffffffffffffff", "fffffffffffffff0", "7fffffffffffffff", "-1", "", "zz"] {
+            let r = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{n}\r\nhello\r\n0\r\n\r\n");
+            assert!(parse_response(r.as_bytes(), false).is_err(), "{n}");
+        }
+        let ok = parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;x=1\r\nhello\r\n1\r\n!\r\n0\r\n\r\n", false).unwrap();
+        assert_eq!(ok.2, b"hello!");
+    }
+    /// Random damage to replies, pages, pictures and feeds: any answer is fine, a panic is not.
+    #[test] fn random_garbage_never_panics() {
+        let mut x = 0x9E3779B97F4A7C15u64; let mut rnd = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+        let seeds: Vec<Vec<u8>> = vec![
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n".to_vec(), b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".to_vec(),
+            "<html><script>a</script><p>caf\u{e9} \u{1F600}</p><li>x<style>y</style><svg></svg><link rel=icon href='/a.png'>".as_bytes().to_vec(),
+            vec![0xFF, 0xD8, 0xFF, 0xE1, 0, 8, b'E', b'x', b'i', b'f', 0, 0, 0xFF, 0xDA, 0, 2, 9, 9, 0xFF, 0xD9],
+            [&[137u8, 80, 78, 71, 13, 10, 26, 10][..], &[0, 0, 0, 2, b't', b'E', b'X', b't', 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0, 0, 0, 0]].concat(),
+            b"Wed, 23 Dec 2026 20:41:07 GMT".to_vec()];
+        for _ in 0..200_000 {
+            let mut b = seeds[(rnd() % seeds.len() as u64) as usize].clone();
+            for _ in 0..1 + rnd() % 4 { if b.is_empty() { break; } let i = (rnd() % b.len() as u64) as usize;
+                match rnd() % 4 { 0 => b[i] = rnd() as u8, 1 => { b.remove(i); } 2 => b.insert(i, rnd() as u8), _ => b.truncate(i) } }
+            let _ = parse_response(&b, false); let _ = crate::strip_jpeg(&b); let _ = crate::strip_png(&b);
+            let t = String::from_utf8_lossy(&b); let _ = crate::html_to_text(&t); let _ = http_date(&t); let _ = attr(&t, "href");
+            let _ = crate::public_https_host(&t); let _ = crate::resolve_with(&crate::store::Settings::default(), &t);
+            #[cfg(desktop)] crate::extensions::fuzz_header(&b);
+        }
+    }
 }
 async fn put_blob(app: &AppHandle, server: &str, auth: &str, data: &[u8]) -> Result<serde_json::Value, String> {
     if data.len() > 120 << 20 { return Err("file too large".into()); }
@@ -205,6 +244,13 @@ pub async fn blob_put_b64(app: AppHandle, server: String, auth: String, data: St
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "bad data".to_string())?;
     put_blob(&app, &server, &auth, &bytes).await
+}
+/// Take an upload down again (Blossom DELETE /<sha256>), through Tor.
+#[tauri::command]
+pub async fn blob_del(app: AppHandle, server: String, sha: String, auth: String) -> Result<(), String> {
+    if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) { return Err("bad hash".into()); }
+    let (st, _) = https(&app, "DELETE", &format!("{}/{sha}", server.trim_end_matches('/')), &[("Authorization".into(), format!("Nostr {auth}"))], &[], 65_536).await?;
+    if (200..300).contains(&st) { Ok(()) } else { Err(format!("server said {st}")) }
 }
 /// Download a blob through Tor; returns raw bytes (an ArrayBuffer in JS).
 #[tauri::command]

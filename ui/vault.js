@@ -57,6 +57,11 @@
   const all = () => { need(); return S.items.slice(); };
   /** Logins that belong to this site (same host, or a parent/child domain such as accounts.example.com <-> example.com). */
   const forHost = h => { need(); h = hostOf(h); return S.items.filter(x => x.host === h || h.endsWith('.' + x.host) || x.host.endsWith('.' + h)); };
+  /** Which of those may be offered by itself on a page: the exact site, or its usual sign-in address (accounts.example.com). Never just any
+   *  subdomain: on shared hosts (someone.github.io, someone.wordpress.com) anyone can make one and ask for the main account's password. */
+  const SIGNIN = /^(www|m|mobile|my|app|web|account|accounts|login|logon|signin|sign-in|auth|sso|id|identity|secure|portal|online|store|shop|mail)$/;
+  const near = (a, b) => a === b || (a.endsWith('.' + b) && b.includes('.') && SIGNIN.test(a.slice(0, -b.length - 1)));
+  const forPage = h => { h = hostOf(h); return forHost(h).filter(x => near(h, x.host) || near(x.host, h)).sort((x, y) => (y.host === h) - (x.host === h)); };
   async function add(o) { need(); const it = { id: rid(), host: hostOf(o.host || o.url || ''), name: String(o.name || o.host || '').slice(0, 80), user: String(o.user || ''), pass: String(o.pass || ''), note: String(o.note || '').slice(0, 500), t: Date.now(), u: Date.now() };
     if (!it.host) throw new Error('Which site is this for?');
     const dup = S.items.find(x => x.host === it.host && x.user === it.user); if (dup) { Object.assign(dup, { pass: it.pass, note: it.note || dup.note, u: Date.now() }); await persist(); emit(); return dup; }
@@ -91,7 +96,7 @@
   async function pwned(pass, range) { const h = Array.from(new Uint8Array(await subtle().digest('SHA-1', enc.encode(pass)))).map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
     const txt = await range(h.slice(0, 5)); const line = String(txt).split(/\r?\n/).find(l => l.startsWith(h.slice(5))); return line ? +line.split(':')[1] || 1 : 0; }
 
-  G.HXV = { outgoing, markSent, incoming, resend, syncSalt: f => (S.saltFor = f), canSync: () => !!S.skey, exists, unlocked, create, unlock, lock, changePassword, all, forHost, add, update, remove, addMany, exportCsv, generate, strength, audit, pwned, hostOf,
+  G.HXV = { forPage, outgoing, markSent, incoming, resend, syncSalt: f => (S.saltFor = f), canSync: () => !!S.skey, exists, unlocked, create, unlock, lock, changePassword, all, forHost, add, update, remove, addMany, exportCsv, generate, strength, audit, pwned, hostOf,
     sub: f => (S.subs.add(f), () => S.subs.delete(f)), idle: ms => { S.idle = ms; bump(); }, _s: S };
   if (typeof module !== 'undefined') module.exports = G.HXV;
 })(typeof window !== 'undefined' ? window : globalThis);

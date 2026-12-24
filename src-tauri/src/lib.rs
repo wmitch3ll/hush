@@ -13,13 +13,18 @@ mod tor;
 mod msgnet;
 
 /// Change watch: fetch a page and read the text of one element (CSS selector). None = not found.
+/// Goes through Tor when it was set up in a Tor tab, while Tor mode is on, or when the site is on the "always use Tor" list.
 #[tauri::command]
-async fn watch_check(url: String, sel: String) -> Result<Option<String>, String> {
-    if !url.starts_with("https://") { return Err("https only".into()); }
+async fn watch_check(app: AppHandle, url: String, sel: String, tor: Option<bool>) -> Result<Option<String>, String> {
+    if public_https_host(&url).is_none() { return Err("only public https websites".into()); }
+    let body = if tor.unwrap_or(false) || tor_site(&url) {
+        let (st, b) = msgnet::https(&app, "GET", &url, &[], &[], 3 << 20).await?;
+        if !(200..300).contains(&st) { return Err(format!("the site answered {st}")); }
+        String::from_utf8_lossy(&b).into_owned()
+    } else {
+        tauri::async_runtime::spawn_blocking(move || fetch_public(&url, "text/html", 3 << 20)).await.map_err(|e| e.to_string())??
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let body = ureq::get(&url).set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36")
-            .timeout(std::time::Duration::from_secs(20)).call().map_err(|e| e.to_string())?
-            .into_string().map_err(|e| e.to_string())?;
         let doc = scraper::Html::parse_document(&body);
         let s = scraper::Selector::parse(&sel).map_err(|_| "bad selector".to_string())?;
         Ok(doc.select(&s).next().map(|e| e.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect()))
@@ -622,21 +627,35 @@ pub fn update_url_ok(url: &str) -> bool {
     u.scheme() == "https" && u.host_str() == Some("github.com") && u.port().is_none() && u.username().is_empty()
         && u.path().starts_with("/wmitch3ll/hush/releases/download/") && !u.path().contains("..")
 }
+/// SHA-256 GitHub lists for this release file; None if the file isn't in a release newer than `mine`.
+pub fn update_digest(releases: &Value, url: &str, mine: u64) -> Option<String> {
+    releases.as_array()?.iter().filter(|r| !r["draft"].as_bool().unwrap_or(false) && r["tag_name"].as_str().and_then(|t| t.strip_prefix("build-")).and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n > mine))
+        .flat_map(|r| r["assets"].as_array().into_iter().flatten()).find(|a| a["browser_download_url"].as_str() == Some(url))
+        .and_then(|a| a["digest"].as_str()?.strip_prefix("sha256:").map(str::to_ascii_lowercase)).filter(|d| d.len() == 64)
+}
 /// Windows: download the installer for this PC (x64 or ARM) and run it; Hush closes so the installer can replace it.
 #[cfg(desktop)]
 #[tauri::command]
 async fn install_update(app: AppHandle, url: String) -> Result<(), String> {
     if !cfg!(windows) { return Err("In-app updates are for the Windows app".into()); }
     if !update_url_ok(&url) || !url.ends_with(".exe") { return Err("Not a Hush release link".into()); }
-    let path = std::env::temp_dir().join("Hush-update-setup.exe");
-    let p2 = path.clone();
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    let path = tauri::async_runtime::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
         use std::io::Read;
+        // GitHub publishes the SHA-256 of every release file: the download must match it, and must be newer than this build.
+        let list = ureq::get("https://api.github.com/repos/wmitch3ll/hush/releases?per_page=15").set("User-Agent", "Hush-browser").set("Accept", "application/vnd.github+json")
+            .timeout(std::time::Duration::from_secs(30)).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
+        let want = update_digest(&serde_json::from_str(&list).map_err(|e| e.to_string())?, &url, BUILD.parse().unwrap_or(0)).ok_or("Couldn’t confirm this update with GitHub")?;
         let resp = ureq::get(&url).set("User-Agent", "Hush-browser").timeout(std::time::Duration::from_secs(300)).call().map_err(|e| e.to_string())?;
         let mut raw = Vec::new();
         resp.into_reader().take(400 * 1024 * 1024).read_to_end(&mut raw).map_err(|e| e.to_string())?;
         if raw.len() < 1_000_000 || &raw[..2] != b"MZ" { return Err("The download wasn't a valid installer".into()); }
-        std::fs::write(&p2, &raw).map_err(|e| e.to_string())
+        use sha2::Digest;
+        let got: String = sha2::Sha256::digest(&raw).iter().map(|b| format!("{b:02x}")).collect();
+        if got != want { return Err("The download doesn’t match the file GitHub published, so it was not opened".into()); }
+        // A fresh, empty folder: an installer also loads files lying next to it, and the shared Temp folder is full of them.
+        let dir = std::env::temp_dir().join(format!("hush-update-{}-{}", std::process::id(), now_secs()));
+        std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        let p = dir.join("Hush-setup.exe"); std::fs::write(&p, &raw).map_err(|e| e.to_string())?; Ok(p)
     }).await.map_err(|e| e.to_string())??;
     std::process::Command::new(&path).spawn().map_err(|e| e.to_string())?;
     app.exit(0);
@@ -653,14 +672,24 @@ pub fn public_https_host(url: &str) -> Option<String> {
 pub fn fetch_public(url: &str, accept: &str, limit: u64) -> Result<String, String> {
     use std::io::Read;
     public_https_host(url).ok_or("only public https websites")?;
-    let resp = ureq::get(url).set("User-Agent", "Mozilla/5.0 Hush").set("Accept", accept).timeout(std::time::Duration::from_secs(15)).call().map_err(|e| e.to_string())?;
-    if public_https_host(resp.get_url()).is_none() { return Err("not a public website".into()); }
+    // Redirects are followed by hand so every hop is checked BEFORE it is contacted.
+    let agent = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(15)).build();
+    let mut at = url.to_string(); let mut hops = 0;
+    let resp = loop {
+        let r = agent.get(&at).set("User-Agent", "Mozilla/5.0 Hush").set("Accept", accept).call().map_err(|e| e.to_string())?;
+        if !(300..400).contains(&r.status()) { break r; }
+        let to = r.header("location").and_then(|l| url::Url::parse(&at).ok()?.join(l).ok()).ok_or("bad redirect")?.to_string();
+        hops += 1; if hops > 6 { return Err("too many redirects".into()); }
+        if public_https_host(&to).is_none() || (tor_site(&to) && !tor_site(url)) { return Err("not a public website".into()); }
+        at = to;
+    };
     let mut raw = Vec::new(); resp.into_reader().take(limit).read_to_end(&mut raw).map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&raw).into_owned())
 }
 /// Plain text of a web page (used by the privacy check to read a site's privacy policy). 400 KB read, 250k characters back.
 #[tauri::command]
 async fn fetch_text(url: String) -> Result<String, String> {
+    if tor_site(&url) { return Err("this site only opens through Tor".into()); }
     tauri::async_runtime::spawn_blocking(move || fetch_public(&url, "text/html,text/plain", 400_000).map(|h| html_to_text(&h))).await.map_err(|e| e.to_string())?
 }
 /// A news feed (RSS / Atom) for the Game Day screen. Raw XML back; the screen parses it. 1 MB max.
@@ -691,6 +720,7 @@ pub fn html_to_text(html: &str) -> String {
 #[tauri::command]
 async fn pdf_fetch(url: String, ua: Option<String>, cookie: Option<String>) -> Result<tauri::ipc::Response, String> {
     if !url.starts_with("https://") || url.len() > 4096 { return Err("only https links".into()); }
+    if tor_site(&url) { return Err("this site only opens through Tor".into()); }
     tauri::async_runtime::spawn_blocking(move || -> Result<tauri::ipc::Response, String> {
         use std::io::Read;
         let mut r = ureq::get(&url).set("User-Agent", ua.as_deref().filter(|u| u.len() < 400).unwrap_or("Mozilla/5.0 Hush")).timeout(std::time::Duration::from_secs(60));
@@ -780,14 +810,14 @@ pub fn run() {
             extensions::extension_list, extensions::extension_install, extensions::extension_remove,
             desktop::arc_import, desktop::set_split_more, desktop::set_split_mode, desktop::set_split_ratio, desktop::split_swap, desktop::page_text, desktop::page_query, desktop::open_tab, desktop::switch_tab, desktop::close_tab, desktop::navigate, desktop::nav,
             desktop::clear_data, desktop::start_picker, desktop::set_layout, desktop::set_pop, desktop::show_content,
-            desktop::download_open, desktop::download_reveal, desktop::download_read, desktop::float_tab, desktop::float_close, tor::tor_start, tor::tor_new_identity, tor::tor_state, watch_check, msgnet::msg_ws_open, msgnet::site_icon, msgnet::public_feed, msgnet::scores_get, msgnet::news_get, msgnet::groq_chat, msgnet::msg_ws_send, msgnet::msg_ws_close, msgnet::net_clock, msgnet::blob_put, msgnet::blob_put_b64, msgnet::blob_get, msgnet::secret_set, msgnet::secret_get, msgnet::secret_del])
+            desktop::download_open, desktop::download_reveal, desktop::download_read, desktop::float_tab, desktop::float_close, tor::tor_start, tor::tor_new_identity, tor::tor_state, watch_check, msgnet::msg_ws_open, msgnet::site_icon, msgnet::public_feed, msgnet::scores_get, msgnet::news_get, msgnet::groq_chat, msgnet::msg_ws_send, msgnet::msg_ws_close, msgnet::net_clock, msgnet::blob_put, msgnet::blob_put_b64, msgnet::blob_get, msgnet::blob_del, msgnet::secret_set, msgnet::secret_get, msgnet::secret_del])
         .setup(desktop::setup);
     #[cfg(mobile)] let b = b
         .invoke_handler(tauri::generate_handler![toggle_shield, get_state, set_setting, bookmark_add, bookmark_remove,
             add_custom_filter, export_data, import_data, update_lists,
             site_dark, get_stats, history_add, history_list, history_clear, suggest, session_save,
             check_update, app_info, import_bookmarks, pwned_range, pdf_fetch, fetch_text, feed_get,
-            mobile::page_action, mobile::page_query, mobile::native_call, boost_set, remove_custom_filter, bookmarks_reorder, tor::tor_start, tor::tor_new_identity, tor::tor_state, watch_check, msgnet::msg_ws_open, msgnet::site_icon, msgnet::public_feed, msgnet::scores_get, msgnet::news_get, msgnet::groq_chat, msgnet::msg_ws_send, msgnet::msg_ws_close, msgnet::net_clock, msgnet::blob_put, msgnet::blob_put_b64, msgnet::blob_get,
+            mobile::page_action, mobile::page_query, mobile::native_call, boost_set, remove_custom_filter, bookmarks_reorder, tor::tor_start, tor::tor_new_identity, tor::tor_state, watch_check, msgnet::msg_ws_open, msgnet::site_icon, msgnet::public_feed, msgnet::scores_get, msgnet::news_get, msgnet::groq_chat, msgnet::msg_ws_send, msgnet::msg_ws_close, msgnet::net_clock, msgnet::blob_put, msgnet::blob_put_b64, msgnet::blob_get, msgnet::blob_del,
             mobile::open_tab, mobile::switch_tab, mobile::close_tab, mobile::navigate, mobile::nav,
             mobile::clear_data, mobile::set_chrome_inset, mobile::set_web_prefs])
         .setup(mobile::setup);
@@ -803,7 +833,8 @@ mod security_tests {
     #[test] fn only_the_chrome_ui_can_call_hush_on_desktop() {
         // Web pages live in tab webviews; if a capability ever matched them, a website could call Hush commands.
         let c = cap("default");
-        assert_eq!(c["webviews"], json!(["chrome", "rail", "pop"]));   // both are Hush's own local pages
+        assert_eq!(c["webviews"], json!(["chrome"]));
+        let panes = cap("panes"); assert_eq!(panes["webviews"], json!(["rail", "pop"])); assert_eq!(panes["permissions"], json!(["core:default"])); assert!(panes.get("remote").is_none());
         assert!(c.get("windows").is_none(), "a window-wide capability would include every tab");
         assert!(c.get("remote").is_none(), "remote URLs must never get IPC");
     }
@@ -879,6 +910,23 @@ mod security_tests {
         assert!(!update_url_ok("http://github.com/wmitch3ll/hush/releases/download/b/x.exe"));
         assert!(!update_url_ok("https://github.com.evil.com/wmitch3ll/hush/releases/download/b/x.exe"));
         assert!(!update_url_ok("https://user@github.com/wmitch3ll/hush/releases/download/b/x.exe"));
+    }
+    #[test] fn updates_must_match_the_published_hash_and_be_newer() {
+        let u = "https://github.com/wmitch3ll/hush/releases/download/build-150/Hush-setup.exe"; let d = "a".repeat(64);
+        let r = json!([{ "tag_name": "build-150", "assets": [{ "browser_download_url": u, "digest": format!("sha256:{d}") }] }]);
+        assert_eq!(update_digest(&r, u, 149), Some(d)); assert_eq!(update_digest(&r, u, 150), None); assert_eq!(update_digest(&r, "https://x/y.exe", 1), None);
+        assert_eq!(update_digest(&json!([{ "tag_name": "build-150", "assets": [{ "browser_download_url": u }] }]), u, 1), None);
+    }
+    #[test] fn every_command_is_listed_for_the_chrome_only() {
+        // build.rs lists the commands, the capability files allow them for Hush's own views. A command missing from either would be refused.
+        let src = std::fs::read_to_string("src/lib.rs").unwrap(); let build = std::fs::read_to_string("commands.txt").unwrap();
+        let listed: std::collections::BTreeSet<&str> = build.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        for block in src.split("generate_handler![").skip(1).take(2) { for c in block.split(']').next().unwrap().split(',') {
+            let c = c.trim().rsplit("::").next().unwrap(); if c.is_empty() { continue; }
+            assert!(listed.contains(c), "{c} is missing from commands.txt");
+            let id = format!("allow-{}", c.replace('_', "-"));
+            assert!([cap("default"), cap("mobile")].iter().any(|k| k["permissions"].as_array().unwrap().iter().any(|p| p == &json!(id))), "{id} is in no capability");
+        } }
     }
     #[test] fn only_public_https_sites_can_be_fetched() {
         assert_eq!(public_https_host("https://www.Example.com/privacy").as_deref(), Some("www.example.com"));

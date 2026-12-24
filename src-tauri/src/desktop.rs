@@ -286,7 +286,7 @@ fn show_only(app: &AppHandle, label: &str) {
     let st = app.state::<AppState>();
     let panel = st.panel_open.load(Ordering::Relaxed);
     let split = st.split.lock().clone().filter(|s| s != label);
-    let prev = st.active.lock().clone();
+    #[cfg(windows)] let prev = st.active.lock().clone();
     if float_label().as_deref() == Some(label) { unfloat(app, label, false); }   // opening the floating tab: back to full size
     let fl = float_label();
     for t in st.tabs.lock().iter() {
@@ -418,8 +418,16 @@ pub async fn show_content(app: AppHandle, visible: bool) {
 /// Keep only a safe file name: no folders, no reserved characters, never empty.
 fn safe_name(raw: &str) -> String {
     let n: String = raw.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
-    let n = n.trim().trim_matches('.').to_string();
-    if n.is_empty() { "download".into() } else { n.chars().take(150).collect() }
+    // Windows drops dots and spaces at the end of a name, so "setup.exe ." would be saved as setup.exe while looking harmless: strip them all,
+    // and invisible characters that can make a name read backwards. A long name is cut before its extension, never through it.
+    let n: String = n.chars().filter(|c| !matches!(*c as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2069 | 0xFEFF)).collect();
+    let edge = |c: char| c == '.' || c.is_whitespace();
+    let n = n.trim_matches(edge);
+    let n = if n.chars().count() > 150 { let (stem, ext) = n.rsplit_once('.').filter(|(_, e)| e.chars().count() <= 12).unwrap_or((n, ""));
+        let s: String = stem.chars().take(135).collect(); if ext.is_empty() { s } else { format!("{}.{ext}", s.trim_end_matches(edge)) } } else { n.to_string() };
+    let base = n.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
+    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") || (base.len() == 4 && (base.starts_with("COM") || base.starts_with("LPT")) && base.ends_with(|c: char| c.is_ascii_digit()));
+    if n.is_empty() { "download".into() } else if reserved { format!("_{n}") } else { n }
 }
 /// `name.ext`, `name (1).ext`, `name (2).ext`... — never overwrite an existing file.
 fn unique_path(dir: &Path, name: &str) -> PathBuf {
@@ -442,6 +450,14 @@ fn add_ext(p: &Path) -> PathBuf {
     if std::fs::rename(p, &to).is_ok() { to } else { p.to_path_buf() }
 }
 #[cfg(test)] mod dl_tests {
+    #[test] fn tricky_download_names() {
+        use super::{is_executable, safe_name}; use std::path::Path;
+        for n in ["setup.exe .", "setup.exe. .", "setup.exe\u{a0}", " setup.exe...", "photo\u{202e}gpj.exe"] { let s = safe_name(n); assert!(s.ends_with(".exe") && is_executable(Path::new(&s)), "{n:?} -> {s:?}"); }
+        for n in ["a.ISO", "a.lnk", "a.url", "a.search-ms", "a.msc", "a.appinstaller", "noext"] { assert!(is_executable(Path::new(n)), "{n}"); }
+        for n in ["a.pdf", "a.jpg", "a.zip", "a.docx", "a.mp4"] { assert!(!is_executable(Path::new(n)), "{n}"); }
+        assert_eq!(safe_name("../../x/..\\evil"), "_.._x_.._evil"); assert_eq!(safe_name("NUL.txt"), "_NUL.txt"); assert_eq!(safe_name(" . "), "download");
+        assert!(safe_name(&format!("{}.pdf", "a".repeat(400))).ends_with("a.pdf"));
+    }
     #[test] fn exe_without_extension_gets_one() {
         let d = std::env::temp_dir().join(format!("hush-dl-{}", std::process::id())); let _ = std::fs::create_dir_all(&d);
         let f = d.join("5f3a9c1e"); std::fs::write(&f, b"MZ\x90\x00rest").unwrap();
@@ -454,8 +470,8 @@ fn download_dir(app: &AppHandle) -> PathBuf {
 }
 /// Files that run code when "opened". These are only ever revealed in their folder, never launched by Hush.
 fn is_executable(p: &Path) -> bool {
-    const RISKY: &[&str] = &["exe","msi","bat","cmd","com","scr","ps1","vbs","js","jse","wsf","hta","lnk","reg","dll","jar","appx","msix","app","sh","command","pkg","dmg","apk"];
-    p.extension().and_then(|e| e.to_str()).map(|e| RISKY.contains(&e.to_ascii_lowercase().as_str())).unwrap_or(true)
+    const RISKY: &[&str] = &["exe","msi","msp","mst","bat","cmd","com","scr","pif","cpl","msc","ps1","psm1","psd1","ps1xml","vbs","vbe","js","jse","mjs","wsf","wsh","wsc","sct","hta","chm","hlp","lnk","url","scf","inf","ins","isp","reg","dll","ocx","sys","drv","xll","wll","jar","jnlp","appx","appxbundle","msix","msixbundle","appinstaller","application","appref-ms","gadget","settingcontent-ms","library-ms","search-ms","searchconnector-ms","theme","themepack","diagcab","diagpkg","rdp","iqy","slk","iso","img","vhd","vhdx","udl","website","webloc","desktop","app","sh","bash","command","tool","workflow","pkg","mpkg","dmg","apk","aab","run","appimage","deb","rpm","py","pyw","pyz","rb","pl"];
+    p.extension().and_then(|e| e.to_str()).map(|e| RISKY.contains(&e.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_ascii_lowercase().as_str())).unwrap_or(true)
 }
 fn known_download(app: &AppHandle, path: &str) -> Option<PathBuf> {
     let p = PathBuf::from(path);
@@ -560,7 +576,10 @@ fn reveal(p: &Path) -> Result<(), String> {
 
 /// The element picker (picker.js) "sends" its result by navigating to hush-pick://add?host=..&sel=..
 /// Tab webviews have no IPC, so on_navigation is the one-way channel back into Rust.
+static PICKING: parking_lot::Mutex<Option<(String, std::time::Instant)>> = parking_lot::Mutex::new(None);
 fn handle_pick(app: &AppHandle, tab: &str, u: &url::Url) {
+    // Any page can navigate to hush-pick://. Only listen while the picker you started in this very tab is open.
+    { let mut p = PICKING.lock(); if !p.as_ref().is_some_and(|(t, at)| t == tab && at.elapsed().as_secs() < 180) { return; } *p = None; }
     let (mut host, mut sel) = (String::new(), String::new());
     for (k, v) in u.query_pairs() {
         match k.as_ref() { "host" => host = v.into_owned(), "sel" => sel = v.into_owned(), _ => {} }
@@ -578,6 +597,9 @@ fn handle_pick(app: &AppHandle, tab: &str, u: &url::Url) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move { let _ = crate::add_filter(&app, format!("{host}##{sel}")); });
 }
+
+/// Host of the page a tab is really showing (from the browser engine, not from what a page asked for).
+fn shown_host(app: &AppHandle, tab: &str) -> Option<String> { app.get_webview(tab)?.url().ok()?.host_str().map(str::to_string) }
 
 #[tauri::command]
 pub async fn open_tab(app: AppHandle, input: String, private: Option<bool>, tor: Option<bool>, space: Option<String>) -> Result<String, String> {
@@ -657,14 +679,16 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
         .on_navigation(move |u| match u.scheme() {
             "hush-pick" => { handle_pick(&app_nav, &lbl_nav, u); false }
             // harden.js on console.groq.com: hand a freshly made Groq key to the assistant (only from Groq's own site).
-            "hush-groq" => { if cur_page.lock().starts_with("https://console.groq.com/") {
+            "hush-groq" => { if shown_host(&app_nav, &lbl_nav).as_deref() == Some("console.groq.com") {
                     if let Some(k) = u.query_pairs().find(|(k, _)| k == "k").map(|(_, v)| v.to_string()).filter(|k| k.starts_with("gsk_") && k.len() < 200 && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
                         let _ = app_nav.emit_to("chrome", "groq-key", serde_json::json!({ "key": k, "tab": lbl_nav })); } }
                 false }
             "hush-float" => { handle_float(&app_nav, &lbl_nav, u); false }
             // harden.js: the page's own icon (small PNG as a data URL), kept by the UI so bookmarks show real logos.
             "hush-fav" => { if !keep_icons { return false; } let q: std::collections::HashMap<String, String> = u.query_pairs().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-                if let (Some(h), Some(d)) = (q.get("h"), q.get("d")) { if d.starts_with("data:image/png;base64,") && d.len() < 16000 && h.len() < 100 && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+                // Filed only under the site that is really on screen (a page could name any other).
+                let on = shown_host(&app_nav, &lbl_nav).unwrap_or_default();
+                if let (Some(h), Some(d)) = (q.get("h"), q.get("d")) { if h.trim_start_matches("www.") == on.trim_start_matches("www.") && d.starts_with("data:image/png;base64,") && d.len() < 16000 && h.len() < 100 && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
                     let _ = app_nav.emit_to("chrome", "favicon", serde_json::json!({ "host": h, "data": d })); } }
                 false }
             "hush-split" => { if u.host_str() == Some("swap") { swap_panes(&app_nav); } else { split_focus(&app_nav, &lbl_nav); } false }
@@ -827,7 +851,15 @@ pub async fn nav(app: AppHandle, action: String) {
 
 #[tauri::command]
 pub async fn clear_data(app: AppHandle) {
+    // Hush's own data lives in the main profile too: ui/keep.js carries it across this wipe.
     for (_, w) in app.webviews() { let _ = w.clear_all_browsing_data(); }
+    // Workspaces with their own sign-ins that aren't open now, and the Tor profile: delete their folders. One in use keeps its lock file, so skip it
+    // (it was cleared through its open tab above).
+    if let Ok(base) = app.path().app_data_dir() {
+        let mut dirs = vec![base.join("tor-profile")];
+        if let Ok(rd) = std::fs::read_dir(base.join("spaces")) { dirs.extend(rd.flatten().map(|e| e.path())); }
+        for d in dirs { let lock = d.join("EBWebView").join("lockfile"); if d.is_dir() && (!lock.exists() || std::fs::remove_file(&lock).is_ok()) { let _ = std::fs::remove_dir_all(&d); } }
+    }
 }
 
 /// Start the element picker in the active tab (R-41, desktop).
@@ -835,7 +867,7 @@ pub async fn clear_data(app: AppHandle) {
 pub async fn start_picker(app: AppHandle, mode: Option<String>) {
     let l = app.state::<AppState>().active.lock().clone();
     let pre = if mode.as_deref() == Some("watch") { "window.__hushPickMode=\"watch\";" } else { "" };
-    if let Some(w) = l.and_then(|l| app.get_webview(&l)) { let _ = w.eval(&format!("{pre}{}", include_str!("picker.js"))); }
+    if let Some(w) = l.and_then(|l| app.get_webview(&l)) { *PICKING.lock() = Some((w.label().to_string(), std::time::Instant::now())); let _ = w.eval(&format!("{pre}{}", include_str!("picker.js"))); }
 }
 
 /// A message arrived while Hush isn't in front: flash the taskbar button (the in-app banner shows the message).

@@ -167,7 +167,7 @@ body.bottom #toast{bottom:auto;top:calc(env(safe-area-inset-top,0px) + 16px)}
 <script src="icons.js"></script>
 <script src="qr.js"></script>
 <script src="extras.js"></script>
-<script src="importer.js"></script><script src="vault.js"></script><script src="vault-ui.js"></script><script src="vault-auto.js"></script><script src="welcome.js"></script><script src="pdf.js"></script><script src="autopilot.js"></script><script src="gameday.js"></script><script src="brain.js"></script>
+<script src="importer.js"></script><script src="keep.js"></script><script src="vault.js"></script><script src="vault-ui.js"></script><script src="vault-auto.js"></script><script src="welcome.js"></script><script src="pdf.js"></script><script src="autopilot.js"></script><script src="gameday.js"></script><script src="brain.js"></script>
 <script src="ghost.js"></script>
 <script src="scores.js"></script>
 <script src="guide.js"></script>
@@ -426,7 +426,7 @@ $("#reload").onclick=()=>{const t=T();if(t&&t.native){progress(true);inv("nav",{
 // ---------- events from the Android plugin (window.__hushEvent) ----------
 window.__hushEvent=(name,d)=>{
   // Groq's key page handed over a new key (harden.js): connect the assistant, close that tab, open the assistant.
-  if(name==="groqKey"){toast("Checking your key through Tor…");HX.ai.connectGroq(d.key).then(()=>{const t=tabs.find(x=>x.native===d.id);if(t&&inWs().length>1)closeTab(t.id);toast("✓ "+HX.aiName()+" is ready — powered by Groq");openAssistant()}).catch(e=>toast(String(e&&e.message||e)));return}
+  if(name==="groqKey"){if(!confirm('Connect the assistant with the Groq key from this page?'))return;toast("Checking your key through Tor…");HX.ai.connectGroq(d.key).then(()=>{const t=tabs.find(x=>x.native===d.id);if(t&&inWs().length>1)closeTab(t.id);toast("✓ "+HX.aiName()+" is ready — powered by Groq");openAssistant()}).catch(e=>toast(String(e&&e.message||e)));return}
   if(name==="card"){const c=cardH[d.id];if(!c)return;const f=d.a==="action"?c.onAction:c.onTap;cardHide(d.id);if(f)f();return}
   if(name==="torNeeded"){const t=tabs.find(x=>x.native===d.id);if(t)t.url=d.url;torFor(d.url);return}
   if(name==="splitFocus"){splitFocusNat=d.id||null;render();return}
@@ -461,7 +461,7 @@ window.__hushEvent=(name,d)=>{
   else if(name==="gesture"){HX.gesture(d)}
   else if(name==="float"){if(d.a==="open"){floating=null;const t=tabs.find(x=>x.native===d.id);if(t)select(t.id)}else if(d.a==="close")floating=null;
     else if(d.a==="moved")setPref("float_pos",[d.x,d.y,d.w].map(Math.round).join(","))}
-  else if(name==="watchPick"){HX.watchAdd({url:d.url,sel:d.sel,text:d.text});toast("Watching “"+String(d.text||"").slice(0,40)+"”");openWatch()}
+  else if(name==="watchPick"){if(T()&&T().priv)return toast("Private tabs aren’t remembered, so nothing can be watched there");HX.watchAdd({url:d.url,sel:d.sel,text:d.text,tor:torOn});toast("Watching “"+String(d.text||"").slice(0,40)+"”");openWatch()}
   else if(name==="thumb"){const t=tabs.find(x=>x.native===d.id);if(t&&!t.priv&&typeof d.data==="string"&&d.data.startsWith("data:image/jpeg;base64,")){t.thumb=d.data;if(sheet==="switcher")drawSwitcher()}}
   else if(name==="find"){$("#findn").textContent=d.count?d.index+"/"+d.count:"0"}
   else if(name==="longpress"){if(!d.url)return;const u=d.url;
@@ -497,6 +497,7 @@ function qrSheet(u){const el=$("#site");el.innerHTML=head("Scan to open")+`<div 
 let listenSt="",lRate=1,torOn=false,floating=null;
 function torInfo(){$("#xs").innerHTML=head("What is Tor?")+'<div style="padding:0 6px 24px">'+HX.TOR_INFO+'</div>';wire($("#xs"));show("xs")}
 // Hush Messenger (full-screen sheet). Stays connected through Tor in the background once set up.
+HUSH_KEEP.init({get:n=>native('secretGet',{name:n}).then(r=>r&&typeof r.value==='string'?r.value:null),set:(n,v)=>native('secretSet',{name:n,value:v}),del:n=>native('secretDel',{name:n})}).then(r=>{if(r)location.reload()});
 const HM=HushMsg({ai:{ready:()=>HX.ai.status()==="ready",ask:(p,on)=>HX.ai.ask(p,on,200)},haptic:vibe,inv,secret:{get:n=>native('secretGet',{name:n}).then(r=>r&&typeof r.value==='string'?r.value:null),set:(n,v)=>native('secretSet',{name:n,value:v}),del:n=>native('secretDel',{name:n})},biometric:()=>native('biometric'),invRaw:(c,d,h)=>window.__TAURI__.core.invoke(c,d,{headers:h}),listen:(e,f)=>window.__TAURI__.event.listen(e,f),toast,mobile:true,open:u=>{show(null);newTab(false,true);go(u)},
   page:()=>{const t=T();return t&&t.native&&!t.priv&&/^https?:/.test(t.url)?{url:t.url}:null},
   badge:n=>{for(const b of [$("#msg-btn"),$("#tb-msg")]){b.classList.toggle("msgdot",n>0);b.dataset.n=n>99?"99+":n}},banner:m=>{if(sheet==="msgs")return;msgBanner(m)},calling:on=>{calling=on;syncNative()},notify:m=>native("notify",{key:m.key,title:m.title,text:m.text,count:m.count||1}).catch(()=>{}),clearNotif:k=>native("clearNotif",{key:k}).catch(()=>{}),live:on=>{native("msgLive",{on}).catch(()=>{});if(on&&!pref("notif_asked")){setPref("notif_asked","1");native("notifPerm").catch(()=>{})}},qr:s=>{try{return hushQR.svg(s)}catch(e){return ""}},close:()=>{HM.close();show(null)},
@@ -598,16 +599,16 @@ gesture($("#np"),{tap:()=>{const t=tabs.find(x=>x.id===bgMedia);if(!t)return;act
   ["Mini player",()=>miniPlayer(t)],["Go to this tab",()=>select(t.id)],["Stop",()=>{native("media",{id:t.native,action:"pause"});bgMedia=null;npDraw()}]])}});
 // First time: say plainly what Tor mode does to sign-ins on this phone (cookies are cleared so sites can't connect the two).
 const torAsk=()=>pref("tor_ok")==="1"?Promise.resolve(true):new Promise(r=>{let done=false;const fin=v=>{if(!done){done=true;$("#scrim").onclick=closeActions;r(v)}};
-  actions("Tor mode hides your address from every site. Switching it on or off signs you out of websites on this phone.",[["Turn on Tor mode",()=>{setPref("tor_ok","1");fin(true)}],["Not now",()=>fin(false)]]);$("#scrim").onclick=()=>{closeActions();fin(false)}});
+  actions("Tor mode hides your address from every site. Websites see you as signed out while it’s on. On some older phones you’ll need to sign in again afterwards too.",[["Turn on Tor mode",()=>{setPref("tor_ok","1");fin(true)}],["Not now",()=>fin(false)]]);$("#scrim").onclick=()=>{closeActions();fin(false)}});
 let torBusy=false;
 // A site on your "Always use Tor" list: nothing was requested yet. Turn Tor on, then open it.
 async function torFor(url){if(torBusy||torOn)return;torBusy=true;try{const id=cur;await setTor(true);if(torOn)toast("Opened through Tor — you set this site to always use Tor");else{const t=tabs.find(x=>x.id===id);if(t&&t.native){inv("close_tab",{label:t.native}).catch(()=>{});t.native=null;t.url="";t.title="";syncNative();render()}toast("Not opened — this site only opens through Tor")}}finally{torBusy=false}}
 async function setTor(on){show(null);if(on&&!await torAsk())return;try{
-  if(on){toast("Connecting to Tor… the first time can take ~20 s");const port=await inv("tor_start");await native("torMode",{on:true,port});tabs.forEach(t=>t.preTor=t.url);toast("Tor mode on — sites can’t see your IP")}
+  if(on){toast("Connecting to Tor… the first time can take ~20 s");const port=await inv("tor_start");await HUSH_KEEP.around(()=>native("torMode",{on:true,port}));tabs.forEach(t=>t.preTor=t.url);toast("Tor mode on — sites can’t see your IP")}
   else{let n=0;for(const t of tabs.filter(x=>x.tor)){n++;if(t.native)await inv("close_tab",{label:t.native}).catch(()=>{});splitSet.delete(t.id);Object.assign(t,{native:null,url:"",title:"",thumb:null,tor:false,canBack:false,canFwd:false})}
-    await native("torMode",{on:false});toast(n?"Tor mode off — pages you opened in Tor were closed":"Tor mode off")}
+    await HUSH_KEEP.around(()=>native("torMode",{on:false}));toast(n?"Tor mode off — pages you opened in Tor were closed":"Tor mode off")}
   torOn=on;document.body.classList.toggle("tor",on);render()}catch(e){toast(String(e))}}
-const HX=HushX({alert:(t,x)=>{if(document.visibilityState==="hidden")native("notify",{key:"hush-scores",title:t,text:x,count:1}).catch(()=>{});else toast(t+": "+x)},askNotify:()=>native("notifPerm").catch(()=>{}),dlOpen:d=>/\.pdf$/i.test(d.name||"")&&d.url&&/^https:/.test(d.url)&&pref("pdf_viewer")!=="false"?openPdf({url:d.url,name:d.name}):native("downloadOpen",{id:d.id}).catch(e=>toast(String(e&&e.message||e))),dlCancel:d=>native("downloadCancel",{id:d.id}).catch(()=>{}),inv,pref,setPref,toast,open:u=>{show(null);go(u)},state:()=>state,reload:()=>loadState(),mobile:true,act:id=>runAction(id),
+const HX=HushX({alert:(t,x)=>{if(document.visibilityState==="hidden")native("notify",{key:"hush-scores",title:t,text:x,count:1}).catch(()=>{});else toast(t+": "+x)},askNotify:()=>native("notifPerm").catch(()=>{}),dlOpen:d=>/\.pdf$/i.test(d.name||"")&&d.url&&/^https:/.test(d.url)&&pref("pdf_viewer")!=="false"?openPdf({url:d.url,name:d.name}):native("downloadOpen",{id:d.id}).catch(e=>toast(String(e&&e.message||e))),dlCancel:d=>native("downloadCancel",{id:d.id}).catch(()=>{}),inv,pref,setPref,toast,open:u=>{show(null);go(u)},state:()=>state,reload:()=>loadState(),mobile:true,torOn:()=>torOn,act:id=>runAction(id),
   watchPick:()=>{if(!T()?.native)return toast("Open the page you want to watch first");show(null);setTimeout(()=>native("pick",{mode:"watch"}),200);toast("Tap the price or text to watch")},
   zap:()=>{show(null);setTimeout(()=>native("pick"),200);toast("Tap the thing to remove")}});
 function renderHome(t){const v=$("#view");HX.home(v,{priv:!!t?.priv,icon,long:true,
@@ -616,7 +617,7 @@ function renderHome(t){const v=$("#view");HX.home(v,{priv:!!t?.priv,icon,long:tr
 setInterval(()=>HX.archiveSweep(tabs,cur,id=>closeTab(id)),5*60000);
 setInterval(()=>{HX.destructSweep(tabs,id=>closeTab(id));if(sheet==="switcher")drawSwitcher()},20000);
 HX.syncTabsSource(()=>tabs.filter(t=>!t.priv&&!t.tor).map(t=>({u:t.url,n:t.title})));HX.syncInit(HM);
-HXVA.init({tab:()=>{const t=T();return overPage()&&t&&/^https?:/.test(t.url)?{id:t.native,url:t.url}:null},query:()=>inv("page_query",{q:"forms"}),fill:it=>inv("page_action",{action:"fill",arg:JSON.stringify({u:it.user,p:it.pass})}),
+HXVA.init({tab:()=>{const t=T();return overPage()&&t&&/^https?:/.test(t.url)?{id:t.native,url:t.url}:null},query:()=>inv("page_query",{q:"forms"}),fill:(it,h)=>inv("page_action",{action:"fill",arg:JSON.stringify({u:it.user,p:it.pass,h})}),
   show:c=>card(c),hide:id=>cardHide(id),open:()=>openVault(),toast,murmur:HM.api});HX.dl.drop({pos:{top:"calc(env(safe-area-inset-top,0px) + 8px)"},suppress:()=>sheet==="downloads",onAll:()=>{drawDownloads();show("downloads")},over:c=>{if(!c){cardHide("dl");return false}if(!overPage())return false;card({id:"dl",top:true,title:c.title,text:c.text,progress:c.progress==null?-2:c.progress,action:c.action,ms:c.ms||0,onTap:c.onTap,onAction:c.onAction});return true}});setInterval(()=>HX.watchSweep(),5*60000);setTimeout(()=>HX.watchSweep(),20000);
 function openWatch(){$("#xs").innerHTML=head("Change watch")+'<div id="wx" style="padding:0 4px 20px"></div>';wire($("#xs"));HX.watchPanel($("#wx"),u=>{newTab(false,true);go(u)});show("xs")}
 async function panic(){show(null);try{HM.api.lockNow();EC.close()}catch(e){}
@@ -894,7 +895,7 @@ function drawSettings(){const el=$("#settings"),s=state.settings,sw=(k,on)=>`<bu
   $("#s-batt").onclick=async()=>{try{const r=await native("batteryState");if(r&&r.ok)return toast("Already set — Hush can run in the background");await native("batteryExempt")}catch(e){toast(String(e&&e.message||e))}};
   $("#s-import").onclick=async()=>{try{await inv("import_data",{json:$("#s-json").value});await loadState();drawSettings();toast("Imported")}catch(e){toast("Not a Hush export")}};
 }
-function clearData(){if(confirm("Clear cookies, cache and site data for every site?")){inv("clear_data");show(null);toast("Browsing data cleared")}}
+function clearData(){if(confirm("Clear cookies, cache and site data for every site?")){show(null);HUSH_KEEP.around(()=>inv("clear_data")).then(()=>toast("Browsing data cleared — Murmur, Vault and notes are kept")).catch(()=>toast("Couldn’t clear everything — try again"))}}
 
 function toast(m,act){if(overPage()){card({id:"toast",text:String(m),action:act?String(act[0]):"",ms:act?5000:2400,onAction:act&&act[1]});return}
   const e=$("#toast");e.textContent=m;e.style.pointerEvents="";
@@ -902,14 +903,16 @@ function toast(m,act){if(overPage()){card({id:"toast",text:String(m),action:act?
   if(act){const b=document.createElement("button");b.textContent=act[0];b.style.cssText="all:unset;margin-left:12px;font-weight:700;color:var(--acc2,#7cc7ff);cursor:pointer;pointer-events:auto";b.onclick=ev=>{ev.stopPropagation();e.classList.remove("on");act[1]()};e.append(b);e.style.pointerEvents="auto"}
   e.classList.add("on");clearTimeout(toast.t);toast.t=setTimeout(()=>{e.classList.remove("on");e.style.pointerEvents=""},act?5000:1800)}
 // ---------- links from other apps, shares, widget, tile, hush: imports ----------
+// Any website can open a hush: link, so it may only change how things look, never security, Tor or where searches go.
+const IMPORT_OK=["search","theme","color","look","force_dark","video_bar","gestures","sp_clock","sp_notes","sp_bg","full_url","zoom","archive"];
 async function handleIncoming(){let u="";try{u=(await native("takeIntent")).url||""}catch(e){}if(!u)return;
-  if(u==="hush:chat:hush-scores"||u==="hush:chat:call")return;if(u.startsWith("hush:chat:")){openMsgs(u.slice(10));return}if(u==="hush:private")return newTab(true);if(u==="hush:search")return newTab();if(u==="hush:voice"){newTab(false,true);render();return voice()}
-  if(/^hush:(\/\/)?add/i.test(u)){const pk=await HM.addFromLink(u);if(pk){openMsgs(pk);toast("Contact added — say hi")}else{openMsgs();toast("Set up Murmur first, then scan again")}return}
+  if(u==="hush:chat:hush-scores"||u==="hush:chat:call")return;if(u.startsWith("hush:chat:")){const k=u.slice(10);if(/^[0-9a-f]{64}(,[0-9a-f]{64})*$/.test(k)||k==="self")openMsgs(k);else openMsgs();return}if(u==="hush:private")return newTab(true);if(u==="hush:search")return newTab();if(u==="hush:voice"){newTab(false,true);render();return voice()}
+  if(/^hush:(\/\/)?add/i.test(u)){const pk=await HM.addFromLink(u);if(pk){openMsgs(pk);toast("Contact added — say hi")}else if(pk===false){openMsgs();toast("Set up Murmur first, then scan again")}return}
   if(u.startsWith("hush://import")||u.startsWith("hush:import")){try{const raw=u.split("#")[1]||"",j=JSON.parse(decodeURIComponent(escape(atob(raw.replace(/-/g,"+").replace(/_/g,"/")))));
     const items=(j.b||[]).map(x=>({title:String(x[0]||""),url:String(x[1]||""),folder:String(x[2]||"")})).filter(x=>/^https?:\/\//.test(x.url));
-    const tl=(j.t||[]).filter(x=>typeof x==="string"&&/^https:\/\//.test(x)).slice(0,60),st=j.s&&typeof j.s==="object"?j.s:{},sk=Object.keys(st).filter(k=>/^[a-z_]{1,20}$/.test(k)&&typeof st[k]==="string");
+    const tl=(j.t||[]).filter(x=>typeof x==="string"&&/^https:\/\//.test(x)).slice(0,60),st=j.s&&typeof j.s==="object"?j.s:{},sk=Object.keys(st).filter(k=>IMPORT_OK.includes(k)&&typeof st[k]==="string"&&!(k==="search"&&!/^(duckduckgo|brave|startpage|ecosia)$/.test(st[k])));
     const parts=[items.length?items.length+" bookmarks":"",tl.length?tl.length+" open tabs":"",sk.length?"your settings":""].filter(Boolean);
-    if(parts.length&&confirm("Add "+parts.join(", ")+" from your computer?")){if(items.length)await inv("import_bookmarks",{items});
+    if(parts.length&&confirm("Add "+parts.join(", ")+"?\n\nOnly continue if you just scanned this from your own computer.")){if(items.length)await inv("import_bookmarks",{items});
       for(const k of sk)await inv("set_setting",{key:k==="search"?"search":"ui."+k,value:st[k].slice(0,200)}).catch(()=>{});
       await loadState();applyPrefs();for(const u of tl){const t=newTab(false,true);t.url=u}saveSession();render();toast("Synced "+parts.join(", "))}}catch(e){toast("That link couldn’t be read")}return}
   const t=T();if(t&&!t.native)go(u);else{newTab(false,true);go(u)}}

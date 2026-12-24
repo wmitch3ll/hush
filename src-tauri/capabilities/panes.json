@@ -1,0 +1,16 @@
+{
+  "identifier": "desktop-panes",
+  "description": "The tab bar and the pop-ups only exchange events with the chrome; they show names chosen by web pages, so they get no commands.",
+  "platforms": [
+    "windows",
+    "macOS",
+    "linux"
+  ],
+  "webviews": [
+    "rail",
+    "pop"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

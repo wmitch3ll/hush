@@ -152,7 +152,8 @@ window.__hushPage = window.__hushPage || (() => {
   function forms() { const f = loginFields();
     return JSON.stringify({ host: location.hostname, url: location.origin, has: !!f, user: f && f.u ? f.u.value : "", pass: f ? f.p.value : "", top: window.top === window }); }
   /** Fill the login form (user + password). Uses the native setter so React/Vue forms notice the change. */
-  function fill(o) { const f = loginFields(); if (!f || !o) return;
+  function fill(o) { if (o && o.h && location.hostname.replace(/^www\./, "").toLowerCase() !== o.h) return;   // the tab moved on to another site
+    const f = loginFields(); if (!f || !o) return;
     const set = (el, v) => { if (!el || typeof v !== "string") return; const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value"); d.set.call(el, v);
       el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); };
     set(f.u, o.u); set(f.p, o.p); }

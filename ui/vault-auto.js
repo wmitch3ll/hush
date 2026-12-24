@@ -8,12 +8,12 @@
     let tabId = null, seen = null, busy = false, miss = 0, timer = 0; const offered = new Set();
     // The site name always comes from the browser's own address for the tab, never from anything the page says about itself.
     const current = () => { const t = o.tab(); const host = t && hostOf(t.url); return host ? { id: t.id, url: t.url, host } : null; };
-    async function fillNow(host, item) { const t = current(); if (!t || t.host !== host) return o.toast('The page changed — nothing was filled'); o.fill(item); }
+    async function fillNow(host, item) { const t = current(); if (!t || t.host !== host) return o.toast('The page changed — nothing was filled'); o.fill(item, host); }
     function offerFill(t) {
       if (!V.unlocked()) { const k = 'lock ' + t.host; if (offered.has(k)) return; offered.add(k);
         return o.show({ id: 'vault', title: 'Sign in with Vault', text: 'Unlock to fill or save this login', action: 'Unlock', ms: 8000, onAction: o.open }); }
-      const mine = V.forHost(t.host); const k = 'fill ' + t.id + ' ' + t.url; if (!mine.length || offered.has(k)) return; offered.add(k);
-      o.show({ id: 'vault', title: 'Sign in to ' + t.host, text: mine[0].user || 'Saved login', action: 'Fill', ms: 15000, onAction: () => fillNow(t.host, mine[0]) });
+      const mine = V.forPage(t.host); const k = 'fill ' + t.id + ' ' + t.url; if (!mine.length || offered.has(k)) return; offered.add(k);
+      o.show({ id: 'vault', title: 'Sign in to ' + t.host, text: (mine[0].user || 'Saved login') + (mine[0].host !== t.host ? ' · saved for ' + mine[0].host : ''), action: 'Fill', ms: 15000, onAction: () => fillNow(t.host, mine[0]) });
     }
     function offerSave(s) {
       const save = async () => { if (!V.unlocked()) { pending = s; return o.open(); } await V.add({ host: s.host, user: s.user, pass: s.pass }); o.toast('Saved to Vault'); };

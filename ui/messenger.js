@@ -30,6 +30,7 @@ window.HushMsg = function (A) {
     t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }); };
   const putFile = (id, blob) => idb('files', 'readwrite', s => s.put(blob, id));
   const getFile = id => idb('files', 'readonly', s => s.get(id));
+  const dropFile = async id => { if (urls[id]) { URL.revokeObjectURL(urls[id]); delete urls[id]; } await idb('files', 'readwrite', s => s.delete(id)).catch(() => {}); };
   const urls = {};
   async function fileUrl(id) { if (urls[id]) return urls[id]; const b = await getFile(id).catch(() => null); return b ? (urls[id] = URL.createObjectURL(b)) : null; }
 
@@ -172,15 +173,20 @@ window.HushMsg = function (A) {
     const plain = new Uint8Array(await blob.arrayBuffer()), kb = crypto.getRandomValues(new Uint8Array(32)), iv = crypto.getRandomValues(new Uint8Array(12));
     const ck = await crypto.subtle.importKey('raw', kb, 'AES-GCM', false, ['encrypt']);
     const enc = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, ck, plain));
-    const x = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc))); const got = []; let err = '';
+    const x = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc))); const got = [], keys = []; let err = '';
     for (const h of hosts()) { if (got.length >= 2) break;
-      try { const t = N.finalizeEvent({ kind: 24242, created_at: now(), content: 'Upload', tags: [['t', 'upload'], ['x', x], ['expiration', String(now() + 900)]] }, N.generateSecretKey());
+      try { const t = N.finalizeEvent({ kind: 24242, created_at: now(), content: 'Upload', tags: [['t', 'upload'], ['x', x], ['expiration', String(now() + 900)]] }, (k => { keys.push([h, k]); return k; })(N.generateSecretKey()));
         const res = await Promise.race([putBlob(h, btoa(unescape(encodeURIComponent(JSON.stringify(t)))), enc), new Promise((_, rj) => setTimeout(() => rj(new Error('no answer from ' + h.replace(/^https:\/\//, '') + ' after 45 s (Tor may still be connecting)')), 45000))]);
         got.push(res && /^https:\/\//.test(res.url) ? res.url : h.replace(/\/$/, '') + '/' + x); } catch (e) { err = String(e); } }
     if (!got.length) throw new Error(err || 'no host accepted the file');
     await putFile(x.slice(0, 32), blob);
-    return { url: got[0], alt: got.slice(1), k: hex(kb), nonce: hex(iv), x, mime: blob.type, size: blob.size };
+    const meta = { url: got[0], alt: got.slice(1), k: hex(kb), nonce: hex(iv), x, mime: blob.type, size: blob.size };
+    Object.defineProperty(meta, 'del', { value: keys, enumerable: false }); return meta;   // kept in memory only: lets removeUpload() take the file down again
   }
+  /** Ask the hosts to delete an upload (each accepts it only from the throw-away key that uploaded it). */
+  async function removeUpload(meta) { for (const [h, k] of meta.del || []) { try {
+      const t = N.finalizeEvent({ kind: 24242, created_at: now(), content: 'Delete', tags: [['t', 'delete'], ['x', meta.x], ['expiration', String(now() + 300)]] }, k);
+      await A.inv('blob_del', { server: h, sha: meta.x, auth: btoa(JSON.stringify(t)) }); } catch {} } }
   async function mediaUrl(meta) {      // download (through Tor) + verify + decrypt, cached in IndexedDB
     if (!meta || !/^[0-9a-f]{64}$/.test(meta.x || '')) return null;
     const id = meta.x.slice(0, 32); const u0 = await fileUrl(id); if (u0) return u0;
@@ -214,13 +220,17 @@ window.HushMsg = function (A) {
     if (!wrap || wrap.kind !== 1059 || seen.has(wrap.id)) return; seen.add(wrap.id);
     if (seen.size % 25 === 0) LS.set('seen', [...seen].slice(-8000));
     let r; try { if (!N.verifyEvent(wrap)) return; r = N.nip59.unwrapEvent(wrap, sk); } catch { return; }
+    if (!r || !/^[0-9a-f]{64}$/.test(r.pubkey || '') || typeof r.content !== 'string' || !Number.isFinite(r.created_at) || !Array.isArray(r.tags) || r.tags.some(t => !Array.isArray(t) || t.some(x => typeof x !== 'string'))) return;
+    if (r.created_at > now() + 600) r.created_at = now();   // a date in the future would pin a message to the bottom for ever
     if (ECHO_KINDS.has(r.kind)) { if (!contacts()[r.pubkey]?.blocked) hooks.echo.forEach(f => { try { f(r, 'private'); } catch (e) {} }); return; }   // Echo (private posts)
     if (r.kind === K_SYNC) { if (r.pubkey !== me || now() - r.created_at > 14 * 86400) return; let j; try { j = JSON.parse(r.content); } catch { return; } if (j && j.t === 'read') { const un = LS.get('unread', {}); if (typeof j.k === 'string' && un[j.k]) { const last = (chats()[j.k] || []).filter(m => m.from !== 'me').pop(); if (!last || (last.at || 0) <= (+j.at || 0)) { delete un[j.k]; LS.set('unread', un); A.clearNotif && A.clearNotif(j.k); badge(); if (view.open) repaint(); } } return; }
       if (j && j.t === 'call') { call.otherDevice(j.id); gcall.otherDevice(j.id); return; }
       hooks.sync.forEach(f => { try { f(j, r.created_at); } catch (e) {} }); return; }   // browser sync between my own devices
     const ps = r.tags.filter(t => t[0] === 'p').map(t => t[1]).filter(p => /^[0-9a-f]{64}$/.test(p));
     const key = keyOf([r.pubkey, ...ps]) || (r.pubkey === me ? 'self' : ''); if (!key) return;
+    if (r.pubkey !== me && contacts()[r.pubkey]?.blocked) return;   // blocked people can't come back through a group either
     if (members(key).some(pk => contacts()[pk]?.blocked) && !isGroup(key)) return;
+    const accepted = r.pubkey === me || (contacts()[r.pubkey] && !contacts()[r.pubkey].request && !contacts()[r.pubkey].auto);
     if ((r.kind === 14 || r.kind === 15) && r.tags.some(t => t[0] === 'hush-pq')) { const pt = pqOpen(r.content); r = { ...r, content: pt == null ? 'This message used post-quantum encryption that this device can’t open (restore your backup or link this device again).' : pt, pqOk: pt != null }; }
     const mine = r.pubkey === me, tag = n => (r.tags.find(t => t[0] === n) || []);
     const subject = tag('subject')[1];
@@ -231,9 +241,9 @@ window.HushMsg = function (A) {
     if (inv && !mine && !isGroup(key)) { const iv = LS.get('invites', {}); if (iv[inv] && !iv[inv].used) { iv[inv].used = r.pubkey; LS.set('invites', iv); const c0 = contacts(); if (!c0[r.pubkey] || c0[r.pubkey].request) { c0[r.pubkey] = { ...(c0[r.pubkey] || {}), added: Date.now(), name: (tag('hush-name')[1] || 'New contact').slice(0, 40) }; delete c0[r.pubkey].request; LS.set('contacts', c0); A.toast('' + c0[r.pubkey].name + ' joined with your invite'); } } }
     if (!mine && contacts()[r.pubkey]?.invite && !contacts()[r.pubkey]?.inviteAck) { const c1 = contacts(); c1[r.pubkey].inviteAck = true; LS.set('contacts', c1); }
     // Invite-only: strangers without a valid invite are dropped silently (no request, nothing stored).
-    if (!mine && !isGroup(key) && prefs().inviteOnly && !contacts()[r.pubkey] && r.kind === 14) return;
+    if (!mine && prefs().inviteOnly && !contacts()[r.pubkey] && !(isGroup(key) && (groups()[key] || chats()[key]))) return;
     if (nm && !mine) { const c = contacts(); if (!c[r.pubkey]?.named && c[r.pubkey]?.name !== nm.slice(0, 40)) { c[r.pubkey] = { ...(c[r.pubkey] || {}), name: nm.slice(0, 40), added: c[r.pubkey]?.added || Date.now(), ...(c[r.pubkey] ? {} : isGroup(key) ? { auto: true } : { request: true }) }; LS.set('contacts', c); } }
-    if (r.kind === K_PCARD) { if (mine) return; const c = contacts(); if (!c[r.pubkey] || c[r.pubkey].blocked) return;
+    if (r.kind === K_PCARD) { if (mine || !accepted) return; const c = contacts();
       try { const j = JSON.parse(r.content); const okm = m => m && /^[0-9a-f]{64}$/.test(m.x || '') && /^https:\/\//.test(m.url || '') ? m : null;
         c[r.pubkey] = { ...c[r.pubkey], pq: /^[0-9a-f]{2368}$/.test(j.pq || '') ? j.pq : (c[r.pubkey].pq || null), status: String(j.status || '').slice(0, 80), aura: /^#[0-9a-f]{6}$/i.test(j.aura || '') ? j.aura : '', avatar: okm(j.avatar), banner: okm(j.banner), cardAt: r.created_at,
           ...(c[r.pubkey].named || !j.name ? {} : { name: String(j.name).slice(0, 40) }) }; LS.set('contacts', c); if (view.open) repaint(); } catch {} return; }
@@ -272,10 +282,10 @@ window.HushMsg = function (A) {
     } else if (r.kind === 7) {
       const target = tag('e')[1], m = list.find(x => x.id === target); if (!m) return;
       const who = mine ? 'me' : r.pubkey;
-      if (/^poll:\d+$/.test(r.content || '') || (r.content === '' && m.poll && (m.votes || {})[who] != null)) { m.votes = m.votes || {}; if (r.content) m.votes[who] = +r.content.slice(5); else delete m.votes[who]; all[key] = list; LS.set('chats', all); if (view.open) repaint(); return; }
-      m.react = m.react || {};
+      if (/^poll:\d+$/.test(r.content || '') || (r.content === '' && m.poll && (m.votes || {})[who] != null)) { m.votes = m.votes || {}; if (r.content && !(m.poll && +r.content.slice(5) < m.poll.length)) return; if (r.content) m.votes[who] = +r.content.slice(5); else delete m.votes[who]; all[key] = list; LS.set('chats', all); if (view.open) repaint(); return; }
+      if (!m.react || typeof m.react !== 'object') m.react = {}; const em = String(r.content || ''); if (em.length > 16 || em in Object.prototype) return;
       for (const k in m.react) m.react[k] = m.react[k].filter(w => w !== who);
-      if (r.content) (m.react[r.content] = m.react[r.content] || []).push(who);
+      if (em) (m.react[em] = m.react[em] || []).push(who);
       all[key] = list; LS.set('chats', all); if (view.open) repaint();
     }
   }
@@ -327,7 +337,9 @@ window.HushMsg = function (A) {
       file: { id: x.slice(0, 32), mime: String(t('file-type') || 'application/octet-stream').slice(0, 80), name: String(t('name') || 'file').slice(0, 120), size: +t('size') || 0,
         kind: t('hush-kind') || '', dur: +t('dur') || 0, remote: { url, k, nonce, x, alt: r.tags.filter(z => z[0] === 'fallback').map(z => z[1]).filter(u => /^https:\/\//.test(u)).slice(0, 3) } } };
     list.push(m); arrived(key, r, list, all, m.file.kind === 'voice' ? 'Voice message' : m.file.kind === 'vmsg' ? 'Video message' : m.file.mime.startsWith('image/') ? 'Photo' : m.file.mime.startsWith('video/') ? 'Video' : '' + m.file.name);
-    if (m.file.size <= AUTO_DL || m.file.kind) fetchRemote(key, m.id);
+    // Files from people you haven't accepted wait for a tap: fetching one would tell its sender that you're online.
+    const c = contacts()[r.pubkey]; if (r.pubkey !== me && (!c || c.request || c.auto)) return;
+    if (m.file.size <= AUTO_DL) fetchRemote(key, m.id);
   }
   const fetching = new Set();
   async function fetchRemote(key, id) {
@@ -1285,7 +1297,7 @@ window.HushMsg = function (A) {
     if (data) LS.set('bkWant', false); A.toast(msg || (data ? 'Welcome back — your Hush ID is restored' : 'Your ID is back — fetching your contacts and chats…')); }
   // ---------------------------------------------------------------- Link my devices
   // The old device packs your ID, contacts, chats (text) and Echo, locks it twice (a random key in the QR code + a
-  // 6-digit code you type), and leaves it, encrypted, on a file host through Tor for 15 minutes. The new device scans,
+  // 8-character code you type), and leaves it, encrypted, on a file host through Tor for 15 minutes. The new device scans,
   // types the code, downloads and unlocks it. Both devices then share one Hush ID, so messages arrive on both.
   function broadcastUI() { const fr = Object.keys(contacts()).filter(k => !contacts()[k].blocked && !contacts()[k].request && !contacts()[k].auto);
     if (!fr.length) return A.toast('Add some contacts first');
@@ -1335,6 +1347,8 @@ window.HushMsg = function (A) {
     draw(); }; loadImg(file).then(L => { img.el = L.img; img.width = L.w; img.height = L.h; img.onload(); }, () => res(file)); }); }
   function overlay(html) { A.haptic && A.haptic(); const v = document.createElement('div'); v.className = 'hm-view'; v.innerHTML = `<div class=hm-card style="width:min(420px,92vw);color:var(--ink);max-height:90vh;overflow:auto">${html}</div>`;
     document.body.append(v); v.onclick = e => { if (e.target === v || e.target.closest('[data-x]')) v.remove(); }; return v; }
+  // 8 characters (40 bits): six digits could be guessed offline in minutes by anyone who got hold of a copied link.
+  const LINK_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', LINK_IT = 600000;
   async function linkShow() {
     if (!await askPin('Enter your PIN to link a device')) return;
     const v = overlay('<h3>Link another device</h3><p>Packing your ID, contacts and chats…</p>');
@@ -1342,14 +1356,15 @@ window.HushMsg = function (A) {
       const extra = {}; for (const f of hooks.backup) { try { Object.assign(extra, await f()); } catch {} }
       const ch = {}; for (const [k, l] of Object.entries(chats())) ch[k] = l.filter(m => !m.file && !m.unsent && !m.once).slice(-300);
       const data = { v: 1, key: hex(sk), pq: pq ? pq.hex : null, contacts: contacts(), groups: groups(), profile: profile(), prefs: prefs(), relays: relays(), hosts: hosts(), chats: ch, extra, at: Date.now() };
-      const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000)), salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
-      const enc = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await pbkdf(code, salt, 300000), new TextEncoder().encode(JSON.stringify(data)));
+      const code = [...crypto.getRandomValues(new Uint8Array(8))].map(b => LINK_ABC[b & 31]).join(''), salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+      const enc = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await pbkdf(code, salt, LINK_IT), new TextEncoder().encode(JSON.stringify(data)));
       const file = new Blob([enc], { type: 'application/octet-stream' });
       const meta = await uploadEncrypted(file).catch(() => new Promise(r => setTimeout(r, 4000)).then(() => uploadEncrypted(file)));   // the first try can run while Tor is still starting
-      const exp = now() + 900, link = 'hushlink:' + btoa(JSON.stringify({ u: meta.url, a: meta.alt, k: meta.k, n: meta.nonce, x: meta.x, s: hex(salt), i: hex(iv), e: exp }));
+      const exp = now() + 900, link = 'hushlink:' + btoa(JSON.stringify({ u: meta.url, a: meta.alt, k: meta.k, n: meta.nonce, x: meta.x, s: hex(salt), i: hex(iv), e: exp, c: LINK_IT }));
+      await dropFile(meta.x.slice(0, 32)); const cleanUp = () => removeUpload(meta); const gone = setInterval(() => { if (!v.isConnected || now() > exp) { clearInterval(gone); cleanUp(); } }, 2000);
       v.firstChild.innerHTML = `<h3>Link another device</h3><p>On the new device: open Murmur → <b>Link from my other device</b> → scan this, then type the code.</p>
-        <div class=hm-qr style="max-width:260px;margin:8px auto">${A.qr ? A.qr(link) : ''}</div><div style="text-align:center;font:700 30px ui-monospace,monospace;letter-spacing:6px;margin:6px 0">${code.slice(0, 3)} ${code.slice(3)}</div>
-        <p style="font-size:12.5px">Works for 15 minutes. <b>Only show this to your own devices</b> — the code and the QR together are your whole Hush ID.</p>
+        <div class=hm-qr style="max-width:260px;margin:8px auto">${A.qr ? A.qr(link) : ''}</div><div style="text-align:center;font:700 30px ui-monospace,monospace;letter-spacing:6px;margin:6px 0">${code.slice(0, 4)} ${code.slice(4)}</div>
+        <p style="font-size:12.5px">Keep this open until the other device says it’s linked. Works for 15 minutes. <b>Only show this to your own devices</b> — the code and the QR together are your whole Hush ID.</p>
         <div style="display:flex;gap:8px;justify-content:center"><button class="hm-btn ghost" id=lk-c>Copy link instead</button><button class=hm-btn data-x>Done</button></div>`;
       v.querySelector('#lk-c').onclick = async () => { try { await navigator.clipboard.writeText(link); A.toast('Link copied — paste it on the other device, then type the code'); } catch { prompt('Link', link); } };
       setTimeout(() => v.isConnected && v.remove(), 900e3);
@@ -1358,20 +1373,21 @@ window.HushMsg = function (A) {
   function linkJoin() {
     const v = overlay(`<h3>Link from my other device</h3><p>On your other device: Murmur → Your Hush ID → <b>Link another device</b>. Then scan its code here, or paste its link.</p>
       <button class=hm-btn id=lj-s style="width:100%">Scan the code</button><textarea class=hm-in id=lj-l rows=2 placeholder="…or paste the link (hushlink:…)" style="margin-top:10px" autocapitalize=off spellcheck=false></textarea>
-      <input class=hm-in id=lj-c inputmode=numeric maxlength=7 placeholder="6-digit code" style="text-align:center;font:600 20px ui-monospace,monospace;letter-spacing:4px">
+      <input class=hm-in id=lj-c autocapitalize=characters autocomplete=off spellcheck=false maxlength=10 placeholder="8-character code" style="text-align:center;font:600 20px ui-monospace,monospace;letter-spacing:4px">
       <div style="display:flex;gap:8px;justify-content:flex-end"><button class="hm-btn ghost" data-x>Cancel</button><button class=hm-btn id=lj-go>Link</button></div>`);
     v.querySelector('#lj-s').onclick = () => scan(t => { if (!/^hushlink:/.test(t)) return false; v.querySelector('#lj-l').value = t; v.querySelector('#lj-c').focus(); A.toast('Got it — now type the code'); return true; });
     v.querySelector('#lj-go').onclick = async () => {
-      const b = v.querySelector('#lj-go'), code = v.querySelector('#lj-c').value.replace(/\D/g, ''); let j;
+      const b = v.querySelector('#lj-go'), code = v.querySelector('#lj-c').value.toUpperCase().replace(/[^A-Z0-9]/g, ''); let j;
       try { j = JSON.parse(atob(v.querySelector('#lj-l').value.trim().replace(/^hushlink:/, ''))); } catch { return A.toast('That isn’t a Hush link code'); }
-      if (code.length !== 6) return A.toast('Type the 6-digit code shown on your other device');
+      if (!j.c) return A.toast('That link is from an older Hush — update your other device first');
+      if (code.length !== 8) return A.toast('Type the 8-character code shown on your other device');
       if (+j.e + 600 < now()) return A.toast('That code expired — make a new one on your other device');
       b.disabled = true; b.textContent = 'Linking through Tor…';
       try { let u = null; for (let i = 0; i < 3 && !u; i++) { if (i) { b.textContent = 'Trying again…'; await new Promise(r => setTimeout(r, 3000)); }
           u = await Promise.race([mediaUrl({ url: j.u, alt: j.a || [], k: j.k, nonce: j.n, x: j.x, mime: 'application/octet-stream' }), new Promise(r => setTimeout(() => r(null), 100000))]); }
         if (!u) throw new Error('download');
-        const buf = await (await fetch(u)).arrayBuffer(); let plain;
-        try { plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unhex(j.i) }, await pbkdf(code, unhex(j.s), 300000), buf); } catch { throw new Error('code'); }
+        const buf = await (await fetch(u)).arrayBuffer(); await dropFile(j.x.slice(0, 32)); let plain;
+        try { plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unhex(j.i) }, await pbkdf(code, unhex(j.s), Math.max(300000, Math.min(5e6, +j.c || 0))), buf); } catch { throw new Error('code'); }
         const data = JSON.parse(new TextDecoder().decode(plain)); if (!/^[0-9a-f]{64}$/.test(data.key)) throw new Error('bad');
         v.remove(); await finishRestore(data.key, data, 'Linked — this device now has your Hush ID, contacts and chats');
       } catch (e) { b.disabled = false; b.textContent = 'Link'; A.toast(String(e.message) === 'code' ? 'Wrong code — check it and try again' : 'Couldn’t download the link — check the connection and try again'); } };
@@ -1751,5 +1767,7 @@ window.HushMsg = function (A) {
     if (!to.length) return; wrapTo(to, K_PCARD, JSON.stringify({ name: p.name, status: p.status || '', aura: p.aura || '', avatar: p.avatar || null, banner: p.banner || null, pq: pq ? hex(pq.pk) : null }));
     to.forEach(k => sent[k] = ver); LS.set('cardSent', sent); }
   async function boot() { if (!N) return; if (await loadKey()) { start(); badge(); setTimeout(() => shareCard(), 8000); } }
-  return { api, open, close, boot, unread: unreadTotal, addFromLink: async s => { const pk = parseId(s); if (!pk || !await loadKey()) return false; addContact(pk, null, inviteOf(s)); return pk; }, ready: () => !!N };
+  return { api, open, close, boot, unread: unreadTotal, addFromLink: async s => { const pk = parseId(s); if (!pk || !await loadKey()) return false; const c = contacts()[pk]; if (c && !c.request && !c.auto && !c.blocked) return pk;
+      // Any website or app can open such a link, and a contact sees your name and photo and can call you.
+      if (!confirm('Add ' + npub(pk).slice(0, 14) + '… as a Murmur contact?\n\nThey will see your Murmur name and photo, and can message and call you.')) return null; addContact(pk, null, inviteOf(s)); return pk; }, ready: () => !!N };
 };

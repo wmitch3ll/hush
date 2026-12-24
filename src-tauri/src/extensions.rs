@@ -24,12 +24,13 @@ fn crx_keys(h: &[u8]) -> Vec<Vec<u8>> {
     fn fields(b: &[u8]) -> Vec<(u64, Vec<u8>)> { let mut out = vec![]; let mut i = 0;
         while i < b.len() { let Some(tag) = varint(b, &mut i) else { break }; match tag & 7 {
             0 => { if varint(b, &mut i).is_none() { break } }
-            2 => { let Some(n) = varint(b, &mut i) else { break }; let e = i + n as usize; if e > b.len() { break } out.push((tag >> 3, b[i..e].to_vec())); i = e; }
+            2 => { let Some(n) = varint(b, &mut i) else { break }; let Some(e) = usize::try_from(n).ok().and_then(|n| i.checked_add(n)).filter(|e| *e <= b.len()) else { break }; out.push((tag >> 3, b[i..e].to_vec())); i = e; }
             5 => i += 4, 1 => i += 8, _ => break } }
         out }
     fields(h).into_iter().filter(|(f, _)| *f == 2 || *f == 3)
         .flat_map(|(_, proof)| fields(&proof).into_iter().filter(|(f, _)| *f == 1).map(|(_, k)| k)).collect()
 }
+#[cfg(test)] pub fn fuzz_header(b: &[u8]) { let _ = crx_keys(b); }
 fn localized(dir: &PathBuf, m: &Value, field: &str) -> String {
     let v = m[field].as_str().unwrap_or("").to_string();
     let Some(key) = v.strip_prefix("__MSG_").and_then(|x| x.strip_suffix("__")) else { return v };

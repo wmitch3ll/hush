@@ -227,9 +227,11 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         val pc = androidx.webkit.ProxyController.getInstance(); val ex = java.util.concurrent.Executor { act.runOnUiThread(it) }
         val done = Runnable { torOn = a.on
             // Recreate open tabs so every page (and its WebRTC removal) uses the new route; nothing is reused across.
-            CookieManager.getInstance().removeAllCookies(null); WebStorage.getInstance().deleteAllData()
             tabs.values.forEach { t -> t.wv?.let { w -> (w.parent as? ViewGroup)?.removeView(w); w.destroy() }; t.wv = null }
-            render(); i.resolve() }
+            // Pages opened in Tor mode live in their own throw-away profile, so your normal sign-ins are neither used nor lost.
+            // Older WebViews have no profiles: there, everything has to be cleared (the app carries its own data across, see keep.js).
+            if (privateSupported()) wipeProfile(TOR) else { CookieManager.getInstance().removeAllCookies(null); WebStorage.getInstance().deleteAllData() }
+            render(); i.resolve(JSObject().put("wiped", !privateSupported())) }
         if (a.on && a.port in 1..65535) pc.setProxyOverride(androidx.webkit.ProxyConfig.Builder().addProxyRule("socks5://127.0.0.1:" + a.port).build(), ex, done)
         else pc.clearProxyOverride(ex, done) }
     private var tts: android.speech.tts.TextToSpeech? = null
@@ -243,6 +245,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     override fun load(webView: WebView) {
         super.load(webView)
         chrome = webView
+        // Whatever a private or Tor tab left behind last time, before anything uses those profiles again.
+        if (privateSupported()) for (n in listOf(PRIVATE, TOR)) try { ProfileStore.getInstance().deleteProfile(n) } catch (e: Throwable) {}
         leaveHint = { act.runOnUiThread { leaving() } }
         act.window.decorView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (Build.VERSION.SDK_INT >= 26) pipChanged(act.isInPictureInPictureMode) }
         // Background play: when you switch to another app while a tab is playing, a media playback service keeps
@@ -293,9 +297,11 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             i.getBooleanExtra("hush_search", false) -> "hush:search"
             i.getBooleanExtra("hush_voice", false) -> "hush:voice"
             !i.getStringExtra("hush_chat").isNullOrEmpty() -> "hush:chat:" + i.getStringExtra("hush_chat")
-            i.action == Intent.ACTION_VIEW -> i.dataString
-            i.action == Intent.ACTION_SEND -> i.getStringExtra(Intent.EXTRA_TEXT)?.let { Regex("https?://\\S+").find(it)?.value ?: it }
-            i.action == Intent.ACTION_WEB_SEARCH -> i.getStringExtra(SearchManager.QUERY)
+            // Any website or app can open a hush: link. From outside only "add contact" and "import" are understood (both ask first);
+            // the short hush:private / voice / chat forms are Hush's own, made above.
+            i.action == Intent.ACTION_VIEW -> i.dataString?.takeIf { Regex("(?i)^(https?://|hush:(//)?(add|import))").containsMatchIn(it) }
+            i.action == Intent.ACTION_SEND -> i.getStringExtra(Intent.EXTRA_TEXT)?.let { Regex("https?://\\S+").find(it)?.value ?: it.takeUnless { x -> x.trim().startsWith("hush:", true) } }
+            i.action == Intent.ACTION_WEB_SEARCH -> i.getStringExtra(SearchManager.QUERY)?.takeUnless { x -> x.trim().startsWith("hush:", true) }
             else -> null
         } ?: return
         i.putExtra("hush_seen", true)
@@ -429,7 +435,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     private fun make(t: Tab): WebView = TabView(t).also { w ->
         // Private tabs live in a separate, throw-away profile: own cookies, storage and cache, deleted with the last private tab.
         // This must be the first call on the WebView.
-        if (t.priv && privateSupported()) try { WebViewCompat.setProfile(w, PRIVATE) } catch (e: Throwable) {}
+        if (torOn && privateSupported()) try { WebViewCompat.setProfile(w, TOR) } catch (e: Throwable) {}
+        else if (t.priv && privateSupported()) try { WebViewCompat.setProfile(w, PRIVATE) } catch (e: Throwable) {}
         // Spaces with their own sign-ins: each such Space keeps its own cookies and storage in a named profile.
         else if (t.space.isNotEmpty() && privateSupported()) try { WebViewCompat.setProfile(w, "space-" + t.space) } catch (e: Throwable) {}
         // Scroll direction for the bottom toolbar (only direction changes and "near the top" are sent).
@@ -451,7 +458,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             if (t.priv) { cacheMode = WebSettings.LOAD_NO_CACHE; saveFormData = false }
         }
         applyPrefs(w)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(w, false)
+        cookiesOf(w).setAcceptThirdPartyCookies(w, false)
         // YouTube / anti-adblock fixes must run before the page's own scripts: document-start injection (WebView 88+).
         val earlyScripts = try { WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) } catch (e: Throwable) { false }
         if (earlyScripts) try { WebViewCompat.addDocumentStartJavaScript(w, Native.scriptletJs(), setOf("*")) } catch (e: Throwable) {}
@@ -494,7 +501,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                 return when (r.url.scheme) {
                     // Element picker result (Boosts → zap): only accepted for the site this tab is on.
-                    "hush-pick" -> { val host = r.url.getQueryParameter("host") ?: ""; val sel = r.url.getQueryParameter("sel") ?: ""
+                    "hush-pick" -> { if (pickId != t.id || System.currentTimeMillis() - pickAt > 180_000) return true   // only while the picker you started in this tab is open
+                        pickId = null; val host = r.url.getQueryParameter("host") ?: ""; val sel = r.url.getQueryParameter("sel") ?: ""
                         if (host.isNotEmpty() && sel.isNotEmpty() && host == Uri.parse(t.page).host) {
                             if (r.url.host == "watch") emit("watchPick", JSObject().apply { put("url", t.page); put("sel", sel); put("text", r.url.getQueryParameter("text") ?: "") })
                             else emit("pick", JSObject().apply { put("host", host); put("sel", sel) }) }; true }
@@ -513,8 +521,10 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                     "hush-groq" -> { val k = r.url.getQueryParameter("k") ?: ""
                         if (Uri.parse(t.page).host == "console.groq.com" && k.startsWith("gsk_") && k.length < 200 && k.all { it.isLetterOrDigit() || it == '_' })
                             emit("groqKey", JSObject().apply { put("key", k); put("id", t.id) }); true }
-                    "hush-peek" -> { val u = r.url.getQueryParameter("u") ?: ""; if (u.startsWith("https://") || u.startsWith("http://")) emit("linkTab", JSObject().apply { put("url", u); put("id", t.id) }); true }
-                    "hush-gesture" -> { val h = (r.url.host ?: "").lowercase()
+                    "hush-peek" -> { if (!r.hasGesture()) return true   // a real tap, not a script
+                        val u = r.url.getQueryParameter("u") ?: ""; if (u.startsWith("https://") || u.startsWith("http://")) emit("linkTab", JSObject().apply { put("url", u); put("id", t.id) }); true }
+                    "hush-gesture" -> { if (t.id != active && t.id !in panes()) return true
+                        val h = (r.url.host ?: "").lowercase()
                         if (h.startsWith("a-") && h.length < 20 && h.drop(2).all { it in 'a'..'z' }) emit("gesture", JSObject().apply { put("action", h.drop(2)) })
                         else if (h.length in 1..4 && h.all { it in "lrudt" }) emit("gesture", JSObject().apply { put("g", h.uppercase()) }); true }
                     "http" -> { v.loadUrl(r.url.toString().replaceFirst("http://", "https://")); true }  // HTTPS-first
@@ -589,10 +599,10 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         w.setDownloadListener { url, ua, cd, mime, _ ->
           val pdf = (mime ?: "").contains("pdf", true) || (Uri.parse(url).path ?: "").endsWith(".pdf", true)
           // PDFs open in Hush's own viewer (the chrome decides; "Save" there calls downloadUrl). Not for private or Tor tabs.
-          if (!t.priv && pdf && !torOn && url.startsWith("https://")) emit("pdf", JSObject().apply { put("url", url); put("name", URLUtil.guessFileName(url, cd, mime)); put("ua", ua ?: ""); put("cookie", CookieManager.getInstance().getCookie(url) ?: "") })
+          if (!t.priv && pdf && !torOn && url.startsWith("https://")) emit("pdf", JSObject().apply { put("url", url); put("name", URLUtil.guessFileName(url, cd, mime)); put("ua", ua ?: ""); put("cookie", cookiesOf(w).getCookie(url) ?: "") })
           // Android's own download service can't use Tor, so in Tor mode a download would show the site your real address.
           else if (torOn) emit("download", JSObject().apply { put("name", URLUtil.guessFileName(url, cd, mime)); put("state", "failed"); put("error", "downloads are off in Tor mode — they would bypass Tor") })
-          else if (!t.priv) download(url, ua, cd, mime) else emit("download", JSObject().apply {
+          else if (!t.priv) download(url, ua, cd, mime, cookiesOf(w).getCookie(url)) else emit("download", JSObject().apply {
             put("name", URLUtil.guessFileName(url, cd, mime)); put("state", "failed"); put("error", "downloads are off in private tabs") }) }
         w.setFindListener { index, count, done -> if (done) emit("find", JSObject().apply { put("index", if (count == 0) 0 else index + 1); put("count", count) }) }
         // Long-press a link or image: let the chrome UI show its own menu (open in new tab, copy, share...).
@@ -663,8 +673,15 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         if (pullRefresh) t.ptr = WebViewCompat.addDocumentStartJavaScript(w, PTR_JS, setOf("*"))
         w.evaluateJavascript("window.__hushPtrOn=" + pullRefresh, null) } catch (e: Throwable) {} }
     private fun dropPrivateProfileIfUnused() {
-        if (tabs.values.none { it.priv }) try { ProfileStore.getInstance().deleteProfile(PRIVATE) } catch (e: Throwable) {}
+        if (tabs.values.none { it.priv }) wipeProfile(PRIVATE)
     }
+    /** Empty a throw-away profile. Android refuses to delete a profile it has used since the app started, so its contents are
+     *  cleared right now, and the leftovers are deleted the next time Hush starts (see load()). */
+    private fun wipeProfile(name: String) { if (!privateSupported()) return
+        try { ProfileStore.getInstance().getProfile(name)?.let { p -> p.cookieManager.removeAllCookies(null); p.cookieManager.flush(); p.webStorage.deleteAllData(); p.geolocationPermissions.clearAll() } } catch (e: Throwable) {}
+        try { ProfileStore.getInstance().deleteProfile(name) } catch (e: Throwable) {} }
+    /** The cookies of the profile this page really uses (private, Tor and workspace tabs each have their own). */
+    private fun cookiesOf(w: WebView?): CookieManager = try { if (w != null && privateSupported()) WebViewCompat.getProfile(w).cookieManager else CookieManager.getInstance() } catch (e: Throwable) { CookieManager.getInstance() }
 
     // ---------- Downloads: progress is polled from Android's download manager and sent to the app ----------
     private val dlNames = HashMap<Long, String>(); private val dlLast = HashMap<Long, Long>()
@@ -685,7 +702,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     /** Open a finished download with the app that handles its type. */
     @InvokeArg class UrlArgs { var url: String = ""; var ua: String = "" }
     /** Save a link to Downloads (used by the PDF viewer's Save button). */
-    @Command fun downloadUrl(i: Invoke) { val a = i.parseArgs(UrlArgs::class.java); if (torOn) return i.reject("Downloads are off in Tor mode — they would bypass Tor"); act.runOnUiThread { download(a.url, a.ua, null, if (a.url.contains(".pdf", true)) "application/pdf" else null); i.resolve() } }
+    @Command fun downloadUrl(i: Invoke) { val a = i.parseArgs(UrlArgs::class.java); if (torOn) return i.reject("Downloads are off in Tor mode — they would bypass Tor"); act.runOnUiThread { download(a.url, a.ua, null, if (a.url.contains(".pdf", true)) "application/pdf" else null, cookiesOf(active?.let { tabs[it]?.wv }).getCookie(a.url)); i.resolve() } }
     /** Is Hush exempt from battery optimization? Without it Android may freeze the app and delay Murmur messages and game alerts. */
     @Command fun batteryState(i: Invoke) { val pm = act.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
         i.resolve(JSObject().put("ok", pm.isIgnoringBatteryOptimizations(act.packageName))) }
@@ -724,13 +741,13 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         act.runOnUiThread { try { dm().remove(id); dlNames.remove(id); emit("download", JSObject().apply { put("id", id.toString()); put("state", "cancelled") }) } catch (e: Throwable) {}; i.resolve() } }
     /** Android's own Downloads screen. */
     @Command fun downloadsApp(i: Invoke) { act.runOnUiThread { try { act.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Throwable) {}; i.resolve() } }
-    private fun download(url: String, ua: String?, cd: String?, mime: String?) {
+    private fun download(url: String, ua: String?, cd: String?, mime: String?, cookie: String?) {
         val name = URLUtil.guessFileName(url, cd, mime)
         try {
             if (!url.startsWith("https://")) throw IllegalArgumentException("only https downloads")
             val req = DownloadManager.Request(Uri.parse(url)).apply {
                 setMimeType(mime); addRequestHeader("User-Agent", ua ?: "")
-                CookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
+                cookie?.let { addRequestHeader("Cookie", it) }
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
             }
@@ -949,7 +966,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     @Command fun closeTab(i: Invoke) {
         val id = i.parseArgs(IdArgs::class.java).id
         act.runOnUiThread {
-            tabs.remove(id)?.let { t -> t.box?.let { (it.parent as? ViewGroup)?.removeView(it) }; t.wv?.destroy()
+            tabs.remove(id)?.let { t -> t.box?.let { (it.parent as? ViewGroup)?.removeView(it) }; if (t.priv) t.wv?.clearCache(true); t.wv?.destroy()
                 if (t.priv) dropPrivateProfileIfUnused() }
             if (active == id) active = null
             splitIds.remove(id); if (splitFocus == id) splitFocus = null
@@ -988,6 +1005,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             when (a) { "back" -> w?.goBack(); "fwd" -> w?.goForward(); else -> w?.reload() } }; i.resolve() }
     @Command fun clearData(i: Invoke) { act.runOnUiThread {
         CookieManager.getInstance().removeAllCookies(null); WebStorage.getInstance().deleteAllData()
+        // Workspaces with their own sign-ins keep separate cookies and storage: clear those too.
+        if (privateSupported()) try { ProfileStore.getInstance().allProfileNames.filter { it.startsWith("space-") || it == PRIVATE || it == TOR }.forEach { wipeProfile(it) } } catch (e: Throwable) {}
         WebViewDatabase.getInstance(act).clearHttpAuthUsernamePassword(); WebViewDatabase.getInstance(act).clearFormData()
         tabs.values.forEach { it.wv?.clearCache(true); it.wv?.clearHistory(); it.wv?.clearFormData() } }; i.resolve() }
     /** Space (device px) the chrome bars take at the top and bottom; tab views sit between them. */
@@ -1143,7 +1162,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             act.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
             i.resolve(JSObject().put("saved", true)) } catch (e: Throwable) { i.reject("Couldn’t save: " + (e.message ?: "")) } }
     /** Boosts → zap: start the element picker in the current page. */
-    @Command fun pick(i: Invoke) { val w = i.parseArgs(PickArgs::class.java).mode == "watch"
+    private var pickId: String? = null; private var pickAt = 0L
+    @Command fun pick(i: Invoke) { pickId = active; pickAt = System.currentTimeMillis(); val w = i.parseArgs(PickArgs::class.java).mode == "watch"
         act.runOnUiThread { active?.let { tabs[it]?.wv }?.evaluateJavascript((if (w) "window.__hushPickMode=\"watch\";" else "") + Native.pickerJs(), null) }; i.resolve() }
 
     /** Run a page tool script (built by Rust from a fixed list of actions) in the active tab. */
@@ -1177,7 +1197,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     @InvokeArg class SplitModeArgs { var mode: String = "grid"; var awake: Boolean = true }
 
     companion object {
-        private const val PRIVATE = "hush-private"
+        private const val PRIVATE = "hush-private"; private const val TOR = "hush-tor"
         /** Tells Hush whether this page is playing sound (for the speaker icon). */
         /** Keep-playing guard (Hush in the background): remembers what was playing; if the site or the system pauses it,
          *  asks Hush (hush-bg://) whether to resume. Returns true if something was playing. A pause you make with the

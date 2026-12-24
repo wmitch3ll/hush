@@ -12,7 +12,7 @@ window.__TAURI__={core:{invoke:async(c,a)=>{window.__c.push([c,a]);
  if(c==='get_state')return JSON.parse(JSON.stringify(STATE)); if(c==='set_setting'){if(a.key.startsWith('ui.'))STATE.settings.ui[a.key.slice(3)]=a.value;return null}
  if(c==='bookmark_add'){add(a);return null} if(c==='bookmark_remove'){STATE.bookmarks=STATE.bookmarks.filter(b=>b.url!==a.url||(a.reading!=null&&a.reading!==(b.folder==='reading')));return null}
  if(c==='open_tab')return 't'+(++window.__n); if(c==='tor_state')return {on:false}; if(c==='tor_start'){if(window.__torOk)return 9150;throw 'no tor'}
- if(c==='native_call')return {}; if(c==='get_stats')return {total:1,week:1};
+ if(c==='native_call')return a.cmd==='torMode'?{wiped:false}:{}; if(c==='get_stats')return {total:1,week:1};
  if(/^(list_|get_|history_|bookmarks_|extension_)/.test(c))return []; return null},convertFileSrc:x=>x},
  event:{listen:async(e,f)=>{(window.__ev[e]=window.__ev[e]||[]).push(f);return()=>{}},emit:async()=>{},emitTo:async(t,e,p)=>{window.__em.push([t,e,p])}},
  window:{getCurrentWindow:()=>new Proxy({},{get:(t,k)=>k==='then'?undefined:async()=>()=>{}})}};
@@ -68,7 +68,7 @@ with sync_playwright() as p:
     ev('linkTab',{'id':nid,'url':'https://y.org/'}); m.wait_for_timeout(200); ok('phone: links from a private tab stay private',calls(m,'open_tab')[-1]['private'] is True,calls(m,'open_tab')[-1])
     ev('longpress',{'id':nid,'url':'https://z.org/','kind':'link'}); m.click('.act button:has-text("Open in new tab")'); m.wait_for_timeout(200); ok('phone: "open in new tab" from a private tab stays private',calls(m,'open_tab')[-1]['private'] is True)
     # Tor
-    m.evaluate("newTab();go('https://secret.org/')"); m.wait_for_timeout(200); nid=m.evaluate('T().native'); ev('torNeeded',{'id':nid,'url':'https://secret.org/'}); m.wait_for_timeout(200); ok('phone: asks before Tor signs you out','signs you out' in m.inner_text('#act')); m.click('.act button:has-text("Turn on Tor")'); m.wait_for_timeout(300); ok('phone: always-Tor site turns Tor on',nc('torMode')[-1]['on'] is True and m.evaluate('torOn'))
+    m.evaluate("newTab();go('https://secret.org/')"); m.wait_for_timeout(200); nid=m.evaluate('T().native'); ev('torNeeded',{'id':nid,'url':'https://secret.org/'}); m.wait_for_timeout(200); ok('phone: explains Tor mode before turning it on','signed out while it’s on' in m.inner_text('#act')); m.click('.act button:has-text("Turn on Tor")'); m.wait_for_timeout(300); ok('phone: always-Tor site turns Tor on',nc('torMode')[-1]['on'] is True and m.evaluate('torOn'))
     ev('tabUrl',{'id':nid,'url':'https://secret.org/inside','title':'S','state':'started'}); ev('tabUrl',{'id':nid,'url':'https://secret.org/inside','title':'S','state':'finished'}); m.wait_for_timeout(1000)
     ok('phone: Tor pages stay out of history and the saved session',all('secret' not in x['url'] for x in calls(m,'history_add')) and all('inside' not in t['url'] for s in calls(m,'session_save') for t in s['tabs']))
     m.evaluate('setTor(false)'); m.wait_for_timeout(300); ok('phone: leaving Tor closes pages opened in Tor',not m.evaluate("tabs.some(t=>/secret/.test(t.url))") and not m.evaluate('torOn'))

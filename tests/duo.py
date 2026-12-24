@@ -115,7 +115,7 @@ with sync_playwright() as p:
         pump(P,300)
         if bob.query_selector('#lk-c'): break
     ok('phone prepares the link',bob.query_selector('#lk-c') is not None,bob.evaluate("()=>[...document.querySelectorAll('h3')].map(x=>x.parentElement.innerText).pop()")); shot(bob,'link_m')
-    bob.click('#lk-c'); link=bob.evaluate('window.__clip'); code=bob.evaluate("()=>[...document.querySelectorAll('div')].map(d=>d.innerText).find(t=>/^\\d{3} \\d{3}$/.test(t))")
+    bob.click('#lk-c'); link=bob.evaluate('window.__clip'); code=bob.evaluate("()=>[...document.querySelectorAll('div')].map(d=>d.innerText).find(t=>/^[A-Z2-9]{4} [A-Z2-9]{4}$/.test(t))")
     pc.evaluate(OPEN_D); pc.click('#hm-link'); pc.fill('#lj-l',link); pc.fill('#lj-c',code.replace(' ','')); pc.click('#lj-go')
     for _ in range(30):
         pump(P,300)

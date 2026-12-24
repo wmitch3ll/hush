@@ -163,7 +163,7 @@ kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-radius:
 <script src="icons.js"></script>
 <script src="qr.js"></script>
 <script src="extras.js"></script>
-<script src="importer.js"></script><script src="vault.js"></script><script src="vault-ui.js"></script><script src="vault-auto.js"></script><script src="welcome.js"></script><script src="pdf.js"></script><script src="autopilot.js"></script><script src="gameday.js"></script><script src="brain.js"></script>
+<script src="importer.js"></script><script src="keep.js"></script><script src="vault.js"></script><script src="vault-ui.js"></script><script src="vault-auto.js"></script><script src="welcome.js"></script><script src="pdf.js"></script><script src="autopilot.js"></script><script src="gameday.js"></script><script src="brain.js"></script>
 <script src="ghost.js"></script>
 <script src="scores.js"></script>
 <script src="guide.js"></script>
@@ -523,7 +523,7 @@ const listHas=(k,h)=>(pref(k)||'').split(',').filter(Boolean).some(x=>h==x||h.en
 const torSite=h=>listHas('tor_sites',h.replace(/^www\./,'')),jsSite=h=>listHas('js_allow',h.replace(/^www\./,''));
 async function toggleList(k,site){const l=(pref(k)||'').split(',').filter(Boolean);await setPref(k,(l.includes(site)?l.filter(x=>x!=site):[...l,site]).join(','))}
 // Groq's key page handed over a new key (harden.js): connect the assistant, close that tab, open the assistant.
-T.event.listen('groq-key',({payload:p})=>{toast('Checking your key through Tor…');HX.ai.connectGroq(p.key).then(()=>{if(tabs.length>1&&tab(p.tab))closeTab(p.tab);toast('✓ '+HX.aiName()+' is ready — powered by Groq');openPanel('ai')}).catch(e=>toast(String(e&&e.message||e)))});
+T.event.listen('groq-key',({payload:p})=>{if(!confirm('Connect the assistant with the Groq key from this page?'))return;toast('Checking your key through Tor…');HX.ai.connectGroq(p.key).then(()=>{if(tabs.length>1&&tab(p.tab))closeTab(p.tab);toast('✓ '+HX.aiName()+' is ready — powered by Groq');openPanel('ai')}).catch(e=>toast(String(e&&e.message||e)))});
 T.event.listen('favicon',({payload:p})=>HX.favSet(p.host,p.data));T.event.listen('popup-blocked',({payload:p})=>{HX.bump('pop');if(p.tab==cur)toast('Blocked a popup ad — you stayed on the page')});
 T.event.listen('tab-url',({payload:p})=>{const t=tab(p.tab);if(!t)return;t.url=p.url;
   // Always-through-Tor sites: a normal tab that lands on one is reopened as a Tor tab.
@@ -555,7 +555,7 @@ const RENDER={devices:()=>{const p=$('#panel'),o=HX.otherDevices();p.innerHTML=`
         if(!q.url)return null;if(t&&t.tor)return{err:'Privacy checks read the policy straight from the site, so they are off in Tor tabs. Open the policy page here and run the check on it.'};return{url:q.url,text:await inv('fetch_text',{url:q.url})}}})},pdf:()=>{const p=$('#panel'),d=pdfFile;p.innerHTML='<div id=pvh style="position:relative;height:calc(100vh - var(--bar-h,46px) - 28px);margin:-6px"></div>';
     inv('download_read',{path:d.path}).then(buf=>HXPDF.open($('#pvh'),{data:buf,name:d.name||'Document.pdf',close:()=>closePanel(),toast,save:()=>inv('download_reveal',{path:d.path}).catch(()=>{}),
       summarize:t=>{window.__pdfText=t;window.__aiRun='sumdoc';closePanel();closeDock();openDock('ai')}})).catch(e=>{toast('Couldn’t open it here');closePanel();inv('download_open',{path:d.path}).catch(()=>{})})},vault:()=>{const p=$('#panel');p.innerHTML='<div id=vxh></div>';const t=tab(cur),h=t&&/^https?:/.test(t.url)&&!t.priv?hostOf(t.url).replace(/^www\./,''):'';
-    HXVUI.open($('#vxh'),{host:h,readForm:h?()=>inv('page_query',{q:'forms'}):null,fill:it=>inv('page_action',{action:'fill',arg:JSON.stringify({u:it.user,p:it.pass})}),copy:s=>navigator.clipboard.writeText(s).catch(()=>{}),
+    HXVUI.open($('#vxh'),{host:h,readForm:h?()=>inv('page_query',{q:'forms'}):null,fill:(it,h)=>inv('page_action',{action:'fill',arg:JSON.stringify({u:it.user,p:it.pass,h})}),copy:s=>navigator.clipboard.writeText(s).catch(()=>{}),
       toast,range:x=>inv('pwned_range',{prefix:x}),openUrl:u=>{closePanel();openTab(u)},close:()=>closePanel(),bookmarks:async items=>{const n=await inv('import_bookmarks',{items});await loadState();return n}})},privacy:()=>{const p=$('#panel');p.innerHTML=`<h2>Privacy report ${closeBtn}</h2><div id=pvb></div>`;HX.privacyReport($('#pvb'),{});wire(p)},ai:()=>HX.assistant($('#panel'),{pageText:()=>inv('page_text')}),bookmarks:()=>renderBookmarks(),ext:()=>renderExt(),reading:()=>renderReading(),focus:()=>renderFocus(),about:()=>renderAbout(),send:()=>renderSend(),settings:()=>renderSettings(),downloads:()=>renderDownloads(),suggest:()=>renderSuggest(),pal:()=>renderPalette(),
   history:()=>renderHistory(),site:()=>renderSite(),ws:()=>renderWs(),
   boost:()=>{const p=$('#panel'),t=tab(cur),h=t?HX.host(t.url):'';if(!h){closePanel();return}p.innerHTML=`<h2>Boosts · ${esc(h)} ${closeBtn}</h2><div id=bx></div>`;
@@ -647,7 +647,7 @@ function runAction(id){const t=tab(cur);const A={memory:()=>openPanel('memory'),
   copylink:async()=>{if(t)try{await navigator.clipboard.writeText(t.url)}catch(e){}},dark:async()=>{await setPref('force_dark',pref('force_dark')=='true'?'false':'true');applyDarkNow()},
   alltabs:()=>peek(),home:()=>{cur=null;draw();sync()},private:()=>newTab(true),mute:()=>shortcut('m'),boosts:()=>openPanel('boost'),destruct:()=>cur&&destructMenu(cur)};(A[id]||(()=>{}))()}
 T.event.listen('gesture',({payload:p})=>{if(p.tab&&p.tab!=cur)return;HX.gesture(p)});
-T.event.listen('watch-pick',({payload:p})=>{if(!p.url)return;HX.watchAdd({url:p.url,sel:p.sel,text:p.text});toast('Watching “'+(p.text||'').slice(0,40)+'” — Settings › Change watch');openPanel('watch')});
+T.event.listen('watch-pick',({payload:p})=>{if(!p.url)return;const wt=tab(p.tab);if(wt&&wt.priv&&!wt.tor)return toast('Private tabs aren’t remembered, so nothing can be watched there');HX.watchAdd({url:p.url,sel:p.sel,text:p.text,tor:!!(wt&&wt.tor)});toast('Watching “'+(p.text||'').slice(0,40)+'” — Settings › Change watch');openPanel('watch')});
 setInterval(()=>{HX.destructSweep(tabs,id=>closeTab(id,true));railState()},20000);
 HX.dl.drop({pos:{top:'calc(var(--bar-h,46px) + 10px)',right:'16px'},suppress:()=>panel=='downloads',onAll:()=>openPanel('downloads'),over:c=>{if(!c){popHide('dl');return false}if(!overPage())return false;pop({id:'dl',...c});return true}});setInterval(()=>HX.watchSweep(),5*60000);setTimeout(()=>HX.watchSweep(),20000);
 // ---------- Floating video: leave a tab that's playing and it keeps playing in a small player you can drag and resize ----------
@@ -673,6 +673,7 @@ $('#np-mini').onclick=()=>bgMedia&&miniPlayer(bgMedia);$('#np-x').onclick=()=>{i
 T.event.listen('float-action',({payload:p})=>{if(p.a=='open'){floating=null;select(p.tab)}else if(p.a=='close')floating=null;
   else if(p.a=='moved')setPref('float_pos',[p.x,p.y,p.w].map(Math.round).join(','))});
 // ---------- Hush Messenger ----------
+HUSH_KEEP.init({get:n=>inv('secret_get',{name:n}),set:(n,v)=>inv('secret_set',{name:n,value:v}),del:n=>inv('secret_del',{name:n})}).then(r=>{if(r)location.reload()});
 const HM=HushMsg({ai:{ready:()=>HX.ai.status()=='ready',ask:(p,on)=>HX.ai.ask(p,on,200)},inv,secret:{get:n=>inv('secret_get',{name:n}),set:(n,v)=>inv('secret_set',{name:n,value:v}),del:n=>inv('secret_del',{name:n})},invRaw:(c,d,h)=>T.core.invoke(c,d,{headers:h}),listen:(e,f)=>T.event.listen(e,f),toast,mobile:false,open:u=>{closePanel();openTab(u)},page:()=>{const t=tab(cur);return t&&/^https?:/.test(t.url)&&!t.priv?{url:t.url}:null},
   banner:m=>msgBanner(m),calling:on=>{calling=on;sync();if(on)inv('attention').catch(()=>{})},badge:n=>{for(const id of ['#msgcnt','#dmc']){$(id).textContent=n>99?'99+':n;$(id).style.display=n?'grid':'none'}},qr:s=>{try{return hushQR.svg(s)}catch(e){return ''}},close:()=>{closePanel();closeDock()},
   media:(a,v)=>inv('page_action',{action:'media-'+a,arg:v==null?undefined:String(v)}).catch(()=>{}),
@@ -727,7 +728,8 @@ $('#pk-open').onclick=async()=>{const u=$('#bar').value;const id=await inv('peek
   if(id){tabs.push({id,url:u,priv:!!peekFrom.priv,tor:!!peekFrom.tor,ws:curWs(),zoom:1,last:Date.now()});cur=id;inv('switch_tab',{label:id});draw();layout();sync();saveSession()}};
 // A link opened from a private or Tor tab stays private / inside Tor.
 let peekFrom={};
-T.event.listen('peek-request',async({payload:p})=>{const s=tab(p.tab)||{},as={priv:!!s.priv&&!s.tor,tor:!!s.tor};
+let pkT=[];T.event.listen('peek-request',async({payload:p})=>{const nw=Date.now();pkT=pkT.filter(x=>nw-x<10000);if(pkT.length>=8)return;pkT.push(nw);   // a page can imitate the click: no floods of tabs
+  const s=tab(p.tab)||{},as={priv:!!s.priv&&!s.tor,tor:!!s.tor};
   if(p.mode=='tab'){if(await openTab(p.url,{background:true,quiet:true,...as,ws:s.ws}))toast(s.tor?'Opened in a background Tor tab':s.priv?'Opened in a private background tab':'Opened in a background tab');return}
   closePanel(true);try{await inv('peek_open',{url:p.url,private:as.priv,tor:as.tor});peekFrom={priv:!!s.priv,tor:!!s.tor};peeking=true;peekUI(p.url)}catch(e){toast(String(e))}});
 // Auto-archive: tabs you haven't opened in a while are closed and kept in Archived tabs (Ctrl+K → Archived tabs).
@@ -922,7 +924,7 @@ function renderSite(){const t=tab(cur),p=$('#panel');if(!t)return closePanel();c
 const seg=(k,opts)=>`<div class=seg>${opts.map(([v,l])=>`<button data-k=${k} data-v="${v}" class="${pref(k)==v?'on':''}">${l}</button>`).join('')}</div>`;
 const row=(title,sub,ctl)=>`<div class=row><div>${title}${sub?`<small>${sub}</small>`:''}</div>${ctl}</div>`;
 const sw=(k,on)=>`<button class="sw ${on?'on':''}" data-sw=${k}></button>`;
-function wipe(){if(confirm('Clear all cookies, cache and site data?')){inv('clear_data');toast('Browsing data cleared')}}
+function wipe(){if(confirm('Clear all cookies, cache and site data?')){HUSH_KEEP.around(()=>inv('clear_data')).then(()=>toast('Browsing data cleared — Murmur, Vault and notes are kept')).catch(()=>toast('Couldn’t clear everything — try again'))}}
 function renderSettings(){
   const s=state.settings, p=$('#panel'), auto=!tabsPinned();
   p.innerHTML=`<h2>Settings ${closeBtn}</h2><input class=txt id=s-q placeholder="Search settings — e.g. dark, tor, video" style="margin:-6px 0 14px">
