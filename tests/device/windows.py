@@ -1,0 +1,79 @@
+# Runs the real, installed Hush for Windows and attacks it. Needs Windows; used by .github/workflows/device-tests.yml
+import os,subprocess,sys,time,json,pathlib,uuid
+sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); from cdp import *
+exe=sys.argv[1]; L,A=os.environ['LOCALAPPDATA'],os.environ['APPDATA']; ID='app.hush.browser'; roots=[pathlib.Path(L)/ID,pathlib.Path(A)/ID]
+env=dict(os.environ,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=0')
+def ports():
+    o=[]
+    for r in roots:
+        for f in r.rglob('DevToolsActivePort'):
+            try: o.append(int(f.read_text().split()[0]))
+            except Exception: pass
+    return o
+proc=None
+def start():
+    global proc
+    for r in roots:
+        for f in r.rglob('DevToolsActivePort'):
+            try: f.unlink()
+            except Exception: pass
+    proc=subprocess.Popen([exe],env=env); return find(ports,'tauri.localhost',90,"typeof openTab==='function'&&typeof HM!=='undefined'")
+def stop():
+    subprocess.run(['taskkill','/IM',os.path.basename(exe)],capture_output=True); time.sleep(4)
+    subprocess.run(['taskkill','/F','/T','/IM',os.path.basename(exe)],capture_output=True); time.sleep(3)
+def disk(*words):
+    hits=[]
+    for r in roots:
+        for f in r.rglob('*'):
+            if not f.is_file(): continue
+            try: b=f.read_bytes()
+            except Exception: continue
+            for w in words:
+                if w.encode() in b or w.encode('utf-16-le') in b: hits.append((str(f)[len(L)-5:],w))
+    return hits
+ui=start(); ok('the app starts',True)
+ok('encrypted storage is on',ui.js("HUSH_SAFE.on()"))
+ui.js("""(async()=>{localStorage.setItem('hush.notes','SECRETnote');await HUSH_SAFE.flush();await inv('set_setting',{key:'ui.history',value:'on'});await inv('bookmark_add',{title:'SECRETmark',url:'https://secretmark.example/',folder:''});await inv('history_add',{url:'https://secrethist.example/',title:'SECREThist'})})()"""); time.sleep(3)
+st=[f for r in roots for f in r.rglob('store.json')]; ok('settings and bookmarks file is encrypted',st and st[0].read_bytes()[:5]==b'HUSH1',st)
+k=[f for r in roots for f in r.rglob('disk-key.bin')]; ok('its key is locked by Windows (DPAPI)',k and k[0].read_bytes()[:4]==b'\x01\0\0\0' and len(k[0].read_bytes())>150,[f.read_bytes()[:20] for f in k])
+h=disk('SECRETnote','SECRETmark','SECREThist','secretmark.example','secrethist.example'); ok('no private text is readable on disk',not h,h)
+# a normal page
+ui.js("openTab('https://example.com/')"); pg=find(ports,'https://example.com',60); time.sleep(2); a=attack(pg,'normal tab'); note('bridge objects in a page: '+str(a['has']))
+note('engine '+pg.js('navigator.userAgent'))
+# private tab
+tag='PRIV'+uuid.uuid4().hex[:8]; ui.js(f"openTab('https://example.org/?{tag}',{{priv:true}})"); pv=find(ports,tag,60); time.sleep(2); attack(pv,'private tab')
+pv.js(f"localStorage.setItem('x','{tag}s');document.cookie='c={tag}c;max-age=99999';1"); time.sleep(2)
+# dns control: a normal page's early lookup is visible in the Windows log
+subprocess.run(['wevtutil','sl','Microsoft-Windows-DNS-Client/Operational','/e:true'],capture_output=True)
+def dns(name): 
+    r=subprocess.run(['wevtutil','qe','Microsoft-Windows-DNS-Client/Operational','/q:*[System[(EventID=3006 or EventID=3008 or EventID=3018 or EventID=3020)]]','/f:text','/rd:true','/c:4000'],capture_output=True,text=True,errors='ignore').stdout; return name in r
+LINK="(()=>{for(const r of ['dns-prefetch','preconnect']){const l=document.createElement('link');l.rel=r;l.href='https://NAME-'+r+'.example.com';document.documentElement.append(l)};const i=new Image();i.src='https://NAME-image.example.com/x.png';return 1})()"
+pg.js(LINK.replace('NAME','ctl')); time.sleep(5); note('normal tab lookups seen by Windows: '+str({r:dns('ctl-'+r+'.example.com') for r in('dns-prefetch','preconnect','image')})); ok('the lookup log works',dns('ctl-image.example.com'))
+# Tor tab, over the real Tor network
+print('starting Tor…',flush=True); t0=time.time()
+try:
+    ui.js("inv('tor_start').then(p=>'port '+p)",_t=200); note(f'Tor connected in {time.time()-t0:.0f} s')
+    ui.js("openTab('https://check.torproject.org/',{tor:true})",_t=60); tp=find(ports,'check.torproject.org',90,"document.readyState==='complete'"); time.sleep(3)
+    ok('a Tor tab really goes through Tor','Congratulations' in tp.js('document.title+document.body.innerText'),tp.js('document.title'))
+    attack(tp,'Tor tab'); r=json.loads(tp.js(TOR,_t=60)); print(json.dumps(r),flush=True)
+    for w in('page','frame','worker'):
+        v=r[w]; good=isinstance(v,dict) and v['tz'] in('UTC','Etc/UTC') and v['off']==0 and v['lang'].startswith('en-US'); ok(f'Tor tab: neutral time zone and language ({w})',good or v=='blocked',v)
+    ok('Tor tab: no WebRTC, WebTransport or passkeys',r['page']['rtc']=='undefined' and r['frame']['rtc']=='undefined' and r['page']['wt']=='undefined' and r['cred']=='undefined' and r['credf']=='undefined',r); ok('Tor tab: location refused',r['geo'].startswith(('refused 1','blocked')),r['geo'])
+    tp.js(LINK.replace('NAME','torleak')); time.sleep(6); ok('Tor tab: no site name is looked up outside Tor',not dns('torleak'))
+    hdr=tp.js("fetch('https://check.torproject.org/api/ip').then(r=>r.text())"); note('Tor check: '+str(hdr)[:80])
+except Exception as e: ok('Tor tests ran',False,e)
+# Private and Tor traces after closing
+ui.js("(async()=>{for(const t of [...tabs])if(t.priv)await closeTab(t.id,true)})()"); time.sleep(3); stop()
+h=disk(tag); ok('nothing from the private tab is on disk',not h,h); h=[x for x in disk('check.torproject.org') if 'tor-profile' not in x[0]]; ok('nothing from the Tor tab is on disk outside its profile',not h,h); h=disk('check.torproject.org'); note('Tor site named on disk: '+str(h[:5]))
+# restart
+ui=start(); r=ui.js("(async()=>{const s=await inv('get_state');return JSON.stringify([localStorage.getItem('hush.notes'),s.bookmarks.map(b=>b.title),(await inv('history_list',{})).length,s.locked])})()"); r=json.loads(r); ok('everything opens again after a restart',r[0]=='SECRETnote' and 'SECRETmark' in r[1] and r[2]>0 and not r[3],r)
+time.sleep(4); h=[x for x in disk('https://example.com/') if 'History' in x[0]]; ok('the engine’s own history was wiped at start',not h,h)
+# clearing browsing data keeps Hush's own data
+try: ui.js("inv('clear_data')",_t=40); time.sleep(3)
+except Exception as e: note('clear_data: '+str(e)[:200])
+try: ui=find(ports,'tauri.localhost',60,"typeof HM!=='undefined'"); ok('clearing browsing data keeps your notes',ui.js("localStorage.getItem('hush.notes')")=='SECRETnote')
+except Exception as e: ok('clearing browsing data keeps your notes',False,e)
+# key taken away: nothing may be overwritten
+stop(); k=[f for r in roots for f in r.rglob('disk-key.bin')]; b=k[0].read_bytes(); k[0].write_bytes(b[:-9]+b'damaged!!'); st=[f for r in roots for f in r.rglob('store.json')][0]; before=st.read_bytes()
+subprocess.Popen([exe],env=env); time.sleep(20); ok('a damaged key never leads to overwritten data',st.read_bytes()==before); stop(); k[0].write_bytes(b)
+print('\n%d failed: %s'%(len(fails),fails)); sys.exit(1 if fails else 0)

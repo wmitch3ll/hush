@@ -1,0 +1,57 @@
+# Runs the real Hush app in an Android emulator and attacks it. Expects adb, a booted emulator (rooted image) and a debug APK already installed.
+import os,re,subprocess,sys,time,json,uuid
+sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); from cdp import *
+P='app.hush.browser'; CAP=sys.argv[1]
+def adb(*a,t=60): return subprocess.run(['adb',*a],capture_output=True,text=True,errors='ignore',timeout=t).stdout
+def sh(c,t=60): return adb('shell',c,t=t)
+def ports():
+    o=[]; adb('forward','--remove-all')
+    for i,s in enumerate(sorted(set(re.findall(r'@(webview_devtools_remote_\d+)',sh('cat /proc/net/unix'))))): adb('forward',f'tcp:{9300+i}','localabstract:'+s); o.append(9300+i)
+    return o
+def start():
+    sh(f'am start -W -n {P}/.MainActivity'); return find(ports,'tauri.localhost',120,"typeof go==='function'&&typeof HM!=='undefined'")
+def stop(): sh(f'am force-stop {P}'); time.sleep(2)
+def disk(*w): return [x for x in sh(f"su 0 grep -rlaE '{'|'.join(w)}' /data/data/{P} /sdcard/Android/data/{P} 2>/dev/null").split('\n') if x.strip()]
+def dns(n):
+    subprocess.run(['sync']); return n.encode() in open(CAP,'rb').read()
+adb('root'); time.sleep(3); adb('wait-for-device')
+note('WebView '+' '.join(re.findall(r'Current WebView package.*',sh('dumpsys webviewupdate')))); note('Android '+sh('getprop ro.build.version.release').strip())
+for x in('POST_NOTIFICATIONS','ACCESS_FINE_LOCATION','ACCESS_COARSE_LOCATION','CAMERA','RECORD_AUDIO'): sh(f'pm grant {P} android.permission.{x}')
+ui=start(); ok('the app starts',True); ok('encrypted storage is on',ui.js('HUSH_SAFE.on()'))
+ui.js("""(async()=>{localStorage.setItem('hush.notes','SECRETnote');await HUSH_SAFE.flush();await inv('set_setting',{key:'ui.history',value:'on'});await inv('bookmark_add',{title:'SECRETmark',url:'https://secretmark.example/',folder:''});await inv('history_add',{url:'https://secrethist.example/',title:'SECREThist'})})()"""); time.sleep(3)
+f=sh(f"su 0 find /data/data/{P} -name store.json").strip(); ok('settings and bookmarks file is encrypted',sh(f"su 0 head -c 5 '{f}'").startswith('HUSH1'),f)
+h=disk('SECRETnote','SECRETmark','SECREThist','secretmark.example','secrethist.example'); ok('no private text is readable on disk',not h,h)
+ui.js("document.querySelector('#wl')?.remove();1")
+# normal page
+def visit(u,want=None): ui.js(f"go({json.dumps(u)})"); return find(ports,want or u,70)
+pg=visit('https://example.com/'); time.sleep(3); a=attack(pg,'normal tab'); note('bridge objects in a page: '+str(a['has'])); note('engine '+pg.js('navigator.userAgent'))
+LINK="(()=>{for(const r of ['dns-prefetch','preconnect']){const l=document.createElement('link');l.rel=r;l.href='https://NAME-'+r+'.example.com';document.documentElement.append(l)};const i=new Image();i.src='https://NAME-image.example.com/x.png';return 1})()"
+pg.js(LINK.replace('NAME','ctl')); time.sleep(6); note('normal tab lookups on the network: '+str({r:dns('ctl-'+r) for r in('dns-prefetch','preconnect','image')})); ok('the network recording works',dns('ctl-image'))
+pg.js("window.scrollTo(0,50);1")
+# private tab
+tag='PRIV'+uuid.uuid4().hex[:8]; ui.js("newTab(true);1"); pv=visit(f'https://example.org/?{tag}',tag); time.sleep(2); attack(pv,'private tab'); pv.js(f"localStorage.setItem('x','{tag}s');document.cookie='c={tag}c;max-age=99999';1"); time.sleep(2)
+ui.js("(async()=>{for(const t of [...tabs])if(t.priv)await closeTab(t.id)})()"); time.sleep(3)
+# Tor mode over the real Tor network
+print('starting Tor…',flush=True); t0=time.time()
+try:
+    ui.js("torAsk=async()=>true;1"); ui.js("setTor(true).then(()=>torOn)",_t=240); ui=find(ports,'tauri.localhost',60,"typeof go==='function'"); ok('Tor mode turns on',ui.js('torOn')); note(f'Tor connected in {time.time()-t0:.0f} s')
+    tp=visit('https://check.torproject.org/'); find(ports,'check.torproject.org',90,"document.readyState==='complete'").close(); time.sleep(3)
+    ok('Tor mode really goes through Tor','Congratulations' in tp.js('document.title+document.body.innerText'),tp.js('document.title')); attack(tp,'Tor tab')
+    r=json.loads(tp.js(TOR,_t=60)); print(json.dumps(r),flush=True)
+    for w in('page','frame'):
+        v=r[w]; ok(f'Tor mode: neutral time zone and language ({w})',v['tz'] in('UTC','Etc/UTC') and v['off']==0 and v['lang'].startswith('en-US'),v)
+    note('Tor mode, web worker sees: '+json.dumps(r['worker']))
+    ok('Tor mode: no WebRTC, WebTransport or passkeys',r['page']['rtc']=='undefined' and r['frame']['rtc']=='undefined' and r['page']['wt']=='undefined' and r['cred']=='undefined' and r['credf']=='undefined',r); ok('Tor mode: location refused although Android allows it',r['geo'].startswith(('refused 1','blocked')),r['geo'])
+    tp.js(LINK.replace('NAME','torleak')); time.sleep(7); leak={k:dns('torleak-'+k) for k in('dns-prefetch','preconnect','image')}; print('leak',leak); ok('Tor mode: no site name is looked up outside Tor',not any(leak.values()),leak)
+    h=disk('torproject'); note('Tor site named on disk while open: '+str(h[:6]))
+    ui.js("setTor(false).then(()=>1)",_t=60); time.sleep(4); stop(); h=[x for x in disk('check.torproject.org')]; ok('nothing from the Tor site is on disk afterwards',not h,h)
+except Exception as e: ok('Tor tests ran',False,e)
+stop(); h=disk(tag); ok('nothing from the private tab is on disk',not h,h)
+ui=start(); r=json.loads(ui.js("(async()=>{const s=await inv('get_state');return JSON.stringify([localStorage.getItem('hush.notes'),s.bookmarks.map(b=>b.title),(await inv('history_list',{})).length,s.locked])})()")); ok('everything opens again after a restart',r[0]=='SECRETnote' and 'SECRETmark' in r[1] and r[2]>0 and not r[3],r)
+h=disk('example.com/','https%3A%2F%2Fexample'); note('ordinary page address on disk: '+str(h[:6]))
+# other apps: hush: links, share target and foreign schemes
+for u in("hush://import?data=x","hush://add?npub=x","javascript:alert(1)","file:///data/data/app.hush.browser/shared_prefs/hush-vault.xml","content://settings/secure","intent://x#Intent;end"):
+    sh(f"am start -W -a android.intent.action.VIEW -n {P}/.MainActivity -d '{u}'")
+time.sleep(4); u=[t['url'] for q in ports() for t in targets(q)]; ok('other apps can’t open files or scripts in Hush',not [x for x in u if x.startswith(('file:','javascript:','content:','intent:'))],u); ok('still running after odd links',bool(sh(f'pidof {P}').strip()))
+cr=[l for l in adb('logcat','-d','-b','crash').split('\n') if P in l]; ok('no crashes',not cr,cr[:6])
+print('\n%d failed: %s'%(len(fails),fails)); sys.exit(1 if fails else 0)
