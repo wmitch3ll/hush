@@ -1,5 +1,5 @@
 # Tiny DevTools client: finds pages of the real app and runs JavaScript in them.
-import json,time,urllib.request,itertools
+import json,os,time,urllib.request,itertools
 from websockets.sync.client import connect
 fails=[]; notes=[]
 def ok(n,c,x=''):
@@ -21,7 +21,7 @@ class Page:
                 if 'error' in r: raise RuntimeError(r['error'])
                 return r['result']
     def js(s,code,_t=60):
-        r=s.call('Runtime.evaluate',_t=_t,expression=code,awaitPromise=True,returnByValue=True,userGesture=True,replMode=True)
+        r=s.call('Runtime.evaluate',_t=_t,expression=code,awaitPromise=True,returnByValue=True,userGesture=True)
         if 'exceptionDetails' in r: raise RuntimeError(json.dumps(r['exceptionDetails'])[:600])
         return r['result'].get('value')
     def close(s):
@@ -62,3 +62,5 @@ TOR=r"""(async()=>{const o={};const w=(src)=>new Promise(r=>{try{const x=new Wor
  o.cred=typeof PublicKeyCredential;o.credf=typeof f.contentWindow.PublicKeyCredential;
  o.geo=await new Promise(r=>{try{navigator.geolocation.getCurrentPosition(p=>r('GIVEN'),e=>r('refused '+e.code),{timeout:6000});setTimeout(()=>r('no answer'),8000)}catch(e){r('blocked')}});
  return JSON.stringify(o)})()"""
+
+LISTED=next(l.strip() for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'../../src-tauri/lists/danger.dat')) if not l.startswith('#') and l.strip().count('.')==1)

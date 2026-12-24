@@ -54,6 +54,9 @@ def dns(name):
     r=subprocess.run(['wevtutil','qe','Microsoft-Windows-DNS-Client/Operational','/q:*[System[(EventID=3006 or EventID=3008 or EventID=3018 or EventID=3020)]]','/f:text','/rd:true','/c:4000'],capture_output=True,text=True,errors='ignore').stdout; return name in r
 LINK="(()=>{for(const r of ['dns-prefetch','preconnect']){const l=document.createElement('link');l.rel=r;l.href='https://NAME-'+r+'.example.com';document.documentElement.append(l)};const i=new Image();i.src='https://NAME-image.example.com/x.png';return 1})()"
 pg.js(LINK.replace('NAME','ctl')); time.sleep(5); note('normal tab lookups seen by Windows: '+str({r:dns('ctl-'+r+'.example.com') for r in('dns-prefetch','preconnect','image')})); ok('the lookup log works',dns('ctl-image.example.com'))
+ui.js("window.__asked='';window.confirm=m=>{window.__asked=m;return false};1"); ui.js(f"openTab('https://login.{LISTED}/')"); time.sleep(4); ok('a dangerous site is stopped with a warning',LISTED in (ui.js('window.__asked') or ''),ui.js('window.__asked')); ok('and never contacted',not dns(LISTED))
+ui.js("inv('copy_secret',{text:'pass-phrase-77'})"); clip=lambda:subprocess.run(['powershell','-c','Get-Clipboard'],capture_output=True,text=True).stdout.strip(); ok('a copied password can be pasted',clip()=='pass-phrase-77',clip()); t_clip=time.time()
+fm=subprocess.run(['powershell','-sta','-c',"Add-Type -A System.Windows.Forms;[Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ','"],capture_output=True,text=True).stdout; ok('and is kept out of clipboard history and sync','CanIncludeInClipboardHistory' in fm and 'CanUploadToCloudClipboard' in fm,fm)
 # Tor tab, over the real Tor network
 print('starting Tor…',flush=True); t0=time.time()
 try:
@@ -67,6 +70,10 @@ try:
     tp.js(LINK.replace('NAME','torleak')); time.sleep(6); ok('Tor tab: no site name is looked up outside Tor',not dns('torleak'))
     hdr=tp.js("fetch('https://check.torproject.org/api/ip').then(r=>r.text())"); note('Tor check: '+str(hdr)[:80])
 except Exception as e: ok('Tor tests ran',False,e)
+try:
+    ui.js("openTab('https://api.ipify.org/?format=json',{tor:true})"); q=find(ports,'api.ipify.org',90,"document.readyState==='complete'"); note('second Tor site sees: '+str(q.js('document.body.innerText'))[:80])
+except Exception as e: note('second Tor site: '+str(e)[:200])
+time.sleep(max(0,66-(time.time()-t_clip))); ok('the copied password is cleared after a minute',clip()=='',clip())
 # Private and Tor traces after closing
 ui.js("(async()=>{for(const t of [...tabs])if(t.priv)await closeTab(t.id,true)})()"); time.sleep(3); stop()
 h=disk(tag); ok('nothing from the private tab is on disk',not h,h); h=[x for x in disk('check.torproject.org') if 'tor-profile' not in x[0]]; ok('nothing from the Tor tab is on disk outside its profile',not h,h); h=disk('check.torproject.org'); note('Tor site named on disk: '+str(h[:5]))

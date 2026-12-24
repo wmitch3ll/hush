@@ -466,7 +466,7 @@ mod clip {
     fn open() -> bool { for _ in 0..10 { if unsafe { OpenClipboard(None) }.is_ok() { return true; } std::thread::sleep(std::time::Duration::from_millis(30)); } false }
     pub fn copy(text: &str) -> Result<(), String> { unsafe {
         if !open() { return Err("the clipboard is busy".into()); }
-        let r = (|| { EmptyClipboard().map_err(|e| e.to_string())?;
+        let r: Result<(), String> = (|| { EmptyClipboard().map_err(|e| e.to_string())?;
             let w: Vec<u8> = text.encode_utf16().chain([0]).flat_map(|c| c.to_le_bytes()).collect(); put(13, &w)?;   // CF_UNICODETEXT
             for n in ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"] {
                 let n: Vec<u16> = n.encode_utf16().chain([0]).collect(); let f = RegisterClipboardFormatW(PCWSTR(n.as_ptr())); if f != 0 { put(f, &0u32.to_le_bytes())?; } }
