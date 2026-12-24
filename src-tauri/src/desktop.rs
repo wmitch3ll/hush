@@ -736,6 +736,11 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
                     let _ = app_nav.emit_to("chrome", "focus-blocked", serde_json::json!({ "tab": lbl_nav, "url": u.as_str() }));
                     return false;
                 }
+                if crate::danger::listed(u.as_str()) {
+                    let _ = app_nav.emit_to("chrome", "danger-site", serde_json::json!({ "tab": lbl_nav, "url": u.as_str(), "host": u.host_str() }));
+                    return false;
+                }
+                if is_tor { crate::tor::visit(u.host_str().unwrap_or("")); }
                 if b_nav.check_request(u.as_str(), u.as_str(), "document") { return false; }
                 // Popup / redirect ads: a page (or its video player) sending the whole tab to an ad network.
                 let from = cur_page.lock().clone();
@@ -787,7 +792,7 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
             .data_directory(app.path().app_data_dir().map_err(|e| e.to_string())?.join("tor-profile"))
             .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,UserAgentClientHint --enable-features=OverlayScrollbar --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp --lang=en-US --accept-lang=en-US,en --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1\"")
             .browser_extensions_enabled(false)
-            .initialization_script_for_all_frames("(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel'])try{delete window[k];Object.defineProperty(window,k,{value:undefined})}catch(e){}})();"),
+            .initialization_script_for_all_frames("(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport','PublicKeyCredential','AuthenticatorResponse'])try{delete window[k];Object.defineProperty(window,k,{value:undefined})}catch(e){}try{Object.defineProperty(Navigator.prototype,'credentials',{get(){return undefined},configurable:false})}catch(e){}})();"),
         None => { let sp = SPACE.lock().clone();
             if !sp.is_empty() && !private { builder.data_directory(app.path().app_data_dir().map_err(|e| e.to_string())?.join("spaces").join(sp)).additional_browser_args(WV2_ARGS) }
             else { builder.additional_browser_args(WV2_ARGS) } }

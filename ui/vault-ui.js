@@ -85,7 +85,7 @@
         <small style="color:var(--mute)">Changed ${new Date(it.u || it.t).toLocaleDateString()}</small></div>
         <div class=row>${o.fill && o.host && V.forHost(o.host).some(x => x.id === it.id) ? '<button class=p data-fillnow>Fill in page</button>' : ''}<button data-edit>Edit</button><button data-pwn>Check for breaches</button><button class=d data-del>Delete</button></div><div class=err id=er></div>`;
       $('#sh').onclick = () => { shown = !shown; $('#pv').textContent = shown ? it.pass : '••••••••••••'; $('#sh').textContent = shown ? 'Hide' : 'Show'; };
-      $('[data-cu]').onclick = () => { o.copy && o.copy(it.user); toast('Username copied'); }; $('[data-cp]').onclick = () => { o.copy && o.copy(it.pass); toast('Password copied'); };
+      $('[data-cu]').onclick = () => { o.copy && o.copy(it.user); toast('Username copied'); }; $('[data-cp]').onclick = () => { o.copy && o.copy(it.pass); toast('Password copied — cleared in a minute'); };
       $('[data-open]').onclick = () => o.openUrl && o.openUrl('https://' + it.host); const fn = $('[data-fillnow]'); if (fn) fn.onclick = () => { o.fill(it); toast('Filled'); o.close && o.close(); };
       $('[data-edit]').onclick = () => { view = 'add'; draw(); };
       $('[data-del]').onclick = async function () { if (this.dataset.sure) { await V.remove(it.id); sel = null; view = 'list'; draw(); } else { this.dataset.sure = 1; this.textContent = 'Tap again to delete'; } };

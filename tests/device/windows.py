@@ -17,7 +17,12 @@ def start():
         for f in r.rglob('DevToolsActivePort'):
             try: f.unlink()
             except Exception: pass
-    proc=subprocess.Popen([exe],env=env); return find(ports,'tauri.localhost',90,"typeof openTab==='function'&&typeof HM!=='undefined'")
+    proc=subprocess.Popen([exe],env=env)
+    try: return find(ports,'tauri.localhost',90,"typeof openTab==='function'&&typeof HM!=='undefined'")
+    except Exception:
+        print('exit code',proc.poll()); print(subprocess.run(['powershell','-c',"Get-CimInstance Win32_Process | ? {$_.Name -match 'hush|webview'} | % { $_.Name + ' ' + $_.CommandLine }"],capture_output=True,text=True).stdout[:6000])
+        for r in roots: print(r,r.exists(),[str(x.relative_to(r)) for x in list(r.rglob('*'))[:60]] if r.exists() else '')
+        print(subprocess.run(['powershell','-c',"Get-WinEvent -FilterHashtable @{LogName='Application';Level=2} -MaxEvents 5 | fl Message"],capture_output=True,text=True).stdout[:3000]); raise
 def stop():
     subprocess.run(['taskkill','/IM',os.path.basename(exe)],capture_output=True); time.sleep(4)
     subprocess.run(['taskkill','/F','/T','/IM',os.path.basename(exe)],capture_output=True); time.sleep(3)

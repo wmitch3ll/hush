@@ -595,7 +595,7 @@ function openMemory(){const x=$("#xs");x.innerHTML="";x.style.padding="0";const 
 function openVault(imp){const x=$("#xs");x.innerHTML="";x.style.padding="0";const d=document.createElement("div");d.style.cssText="flex:1;min-height:0;overflow:auto;padding:calc(env(safe-area-inset-top,0px) + 14px) 14px 28px";x.append(d);
   const obs=new MutationObserver(()=>{if(!x.classList.contains("on")){x.style.padding="";obs.disconnect()}});obs.observe(x,{attributes:true,attributeFilter:["class"]});
   const t=T(),h=t&&/^https?:/.test(t.url)&&!t.priv?hostOf(t.url).replace(/^www\./,""):"";
-  HXVUI.open(d,{host:h,readForm:h?()=>inv("page_query",{q:"forms"}):null,fill:it=>inv("page_action",{action:"fill",arg:JSON.stringify({u:it.user,p:it.pass})}),copy:s=>navigator.clipboard.writeText(s).catch(()=>{}),toast,
+  HXVUI.open(d,{host:h,readForm:h?()=>inv("page_query",{q:"forms"}):null,fill:it=>inv("page_action",{action:"fill",arg:JSON.stringify({u:it.user,p:it.pass})}),copy:s=>inv('copy_secret',{text:s}).catch(()=>navigator.clipboard.writeText(s).catch(()=>{})),toast,
     range:p=>inv("pwned_range",{prefix:p}),openUrl:u=>{show(null);newTab();go(u)},close:()=>show(null),bookmarks:async items=>{const n=await inv("import_bookmarks",{items});await loadState();return n},
     bio:{on:()=>pref("vault_bio")!=="false",enable:pw=>native("secretSet",{name:"vault-pw",value:pw}).catch(()=>{}),
       unlock:async()=>{const r=await native("biometric");if(!r||!r.ok)return null;const v=await native("secretGet",{name:"vault-pw"});return v&&typeof v.value==="string"?v.value:null}}});
@@ -675,6 +675,7 @@ function drawSettings(){const el=$("#settings"),s=state.settings,sw=(k,on)=>`<bu
    ${item("Video controls","Speed, ±10 s, loop and pop-out on any video",sw("video_bar",pref("video_bar")!=="off"))}
    ${item("Bottom toolbar","Back, forward, new tab, tabs and menu",sw("toolbar",pref("toolbar")!=="off"))}${pref("toolbar")!=="off"?item("Hide toolbar while scrolling","Slides away as you scroll down, back when you scroll up",sw("tools_autohide",pref("tools_autohide")==="true")):""}
    ${item("YouTube quality","Videos start at this quality",seg("video_quality",[["1080","1080p"],["720","720p"],["auto","Auto"]]))}
+   <div class="item" style="flex-direction:column;align-items:stretch;gap:8px"><div style="width:100%">Warn about dangerous sites<small>Checked on this phone against a list of phishing and malware sites. The address is never sent anywhere; the list is refreshed once a day from GitHub.</small></div>${seg("danger",[["on","On"],["off","Off"]])}</div>
    <div class="item" style="flex-direction:column;align-items:stretch;gap:8px"><div style="width:100%">Security level<small>Standard: everything works · Safer: no JavaScript on unencrypted pages · Safest: JavaScript only on sites you allow</small></div>${seg("sec_level",HX.SEC)}</div>
    <div class="item" style="flex-direction:column;align-items:stretch;gap:8px"><div style="width:100%">When you leave a playing video<small>Ask each time · a mini player you can drag and resize · keep playing in the background · or stop</small></div>${seg("video_leave",HX.LEAVE)}</div>
    ${item("Change watch","Get told when a price or text changes",'<button class="btn sm" id="s-watch">Open</button>')}

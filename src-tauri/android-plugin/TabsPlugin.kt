@@ -177,6 +177,17 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     private val posSalt by lazy { diskKey() }
     private fun posKey(k: String): String? { if (k.isEmpty() || k.length > 400 || posSalt.isEmpty()) return null
         val m = javax.crypto.Mac.getInstance("HmacSHA256"); m.init(javax.crypto.spec.SecretKeySpec(posSalt.toByteArray(), "HmacSHA256")); return m.doFinal(("pos:" + k).toByteArray()).take(16).joinToString("") { "%02x".format(it) } }
+    private val dangerTabs = java.util.concurrent.ConcurrentHashMap<String, String>()   // tab -> host whose warning it shows
+    @InvokeArg class CopyArgs { var value: String = "" }
+    /** A password: hidden in the clipboard preview, not synced, and cleared after a minute (if it is still there). */
+    @Command fun copySecret(i: Invoke) { val s = i.parseArgs(CopyArgs::class.java).value; act.runOnUiThread {
+        val cm = act.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; val clip = android.content.ClipData.newPlainText("", s)
+        clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        cm.setPrimaryClip(clip); var mine = true
+        val l = object : android.content.ClipboardManager.OnPrimaryClipChangedListener { override fun onPrimaryClipChanged() { mine = false; cm.removePrimaryClipChangedListener(this) } }
+        act.window.decorView.postDelayed({ cm.addPrimaryClipChangedListener(l) }, 500)
+        act.window.decorView.postDelayed({ cm.removePrimaryClipChangedListener(l); if (mine && Build.VERSION.SDK_INT >= 28) try { cm.clearPrimaryClip() } catch (e: Throwable) {} }, 60_000)
+        i.resolve() } }
     @Command fun freshKey(i: Invoke) { vault.edit().remove("disk-key").commit(); try { Native.setDiskKey(diskKey()) } catch (e: Throwable) {}; i.resolve() }
     @Command fun clearPlaces(i: Invoke) { posPrefs.edit().clear().putInt("v", 2).apply(); i.resolve() }
     private fun posLoad(page: String): String? { val v = posPrefs.getString(posKey(page) ?: return null, null) ?: return null
@@ -237,7 +248,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                 render()
                 if (u.host == "drop") emit("float", JSObject().apply { put("a", "moved"); put("x", floatX); put("y", floatY); put("w", floatW) }) } } }
     private var torOn = false
-    private val NO_RTC_JS = "(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel'])try{delete window[k];Object.defineProperty(window,k,{value:undefined})}catch(e){}})();"
+    private val NO_RTC_JS = "(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport','PublicKeyCredential','AuthenticatorResponse'])try{delete window[k];Object.defineProperty(window,k,{value:undefined})}catch(e){}try{Object.defineProperty(Navigator.prototype,'credentials',{get(){return undefined},configurable:false})}catch(e){}})();"
     /** Tor mode: route every tab through Hush's local Tor proxy (whole app), or back to a direct connection. */
     @Command fun torMode(i: Invoke) { val a = i.parseArgs(TorArgs::class.java)
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) { i.reject("This phone's WebView can't use a proxy — update Android System WebView"); return }
@@ -515,6 +526,9 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                     // "Always open through Tor" while Tor is off: nothing is requested from the site; the app turns Tor on, then reloads.
                     try { if (!torOn && Native.torSite(u)) { emit("torNeeded", JSObject().apply { put("id", t.id); put("url", u) })
                         return WebResourceResponse("text/html", "utf-8", 200, "OK", emptyMap(), TOR_HTML.byteInputStream()) } } catch (e: Throwable) {}
+                    // On the list of dangerous sites: a warning instead of the site. Nothing is requested from it.
+                    try { if (Native.danger(u)) { dangerTabs[t.id] = r.url.host ?: ""; return WebResourceResponse("text/html", "utf-8", 200, "OK", mapOf("Cache-Control" to "no-store"), DANGER_HTML.replace("%HOST%", android.text.TextUtils.htmlEncode(r.url.host ?: "")).byteInputStream()) }
+                        dangerTabs.remove(t.id); if (torOn) Native.torVisit(r.url.host ?: "") } catch (e: Throwable) {}
                     // Focus mode: a friendly page instead of the distracting site.
                     try { if (Native.focusBlock(u)) return WebResourceResponse("text/html", "utf-8", 200, "OK", emptyMap(), FOCUS_HTML.byteInputStream()) } catch (e: Throwable) {}
                 }
@@ -534,6 +548,9 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                     "hush-bg" -> { if (inBg && bgPlay) v.postDelayed({ val am = act.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
                         if (inBg && !am.isMusicActive) v.evaluateJavascript("window.__hushBgResume&&__hushBgResume()", null) }, 350); true }
                     "hush-float" -> { act.runOnUiThread { onFloatUrl(t, r.url) }; true }
+                    // The warning page's two buttons. Only while that page is what this tab shows, and only for a real tap.
+                    "hush-danger" -> { val h = dangerTabs[t.id]; if (h != null && r.hasGesture() && Uri.parse(t.page).host == h) {
+                            if (r.url.host == "open") { Native.dangerAllow(h); dangerTabs.remove(t.id); v.reload() } else if (v.canGoBack()) v.goBack() else v.loadUrl("about:blank") }; true }
                     // split.js: you tapped this half → it gets the highlight and the sound.
                     // Any frame of this page reports "play" / "pause" after YOU tapped: the app draws a brief round icon over the page.
                     "hush-pulse" -> { val k = r.url.host ?: ""; if (k == "play" || k == "pause") pulse(t.id, k); true }
@@ -1261,6 +1278,11 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             "for(const e of ['visibilitychange','webkitvisibilitychange','pagehide','blur'])addEventListener(e,x=>x.stopImmediatePropagation(),true)}catch(e){}})()"
         private const val TOR_HTML = "<!doctype html><meta name=viewport content='width=device-width'><title>Tor</title>" +
             "<body style='margin:0;display:grid;place-items:center;height:100vh;font:16px system-ui;background:#111;color:#eee'><p style='text-align:center;padding:24px'>This site only opens through Tor.</p>"
+        private const val DANGER_HTML = "<!doctype html><meta name=viewport content='width=device-width'><title>Dangerous site</title>" +
+            "<body style='margin:0;display:grid;place-items:center;min-height:100vh;font:16px/1.5 system-ui;background:#111;color:#eee'><div style='max-width:340px;padding:24px;display:grid;gap:14px'>" +
+            "<b style='font-size:24px'>This site looks dangerous</b><div><b style='word-break:break-all'>%HOST%</b> is on a list of sites that steal passwords or spread malware. Nothing was loaded from it.</div>" +
+            "<a href='hush-danger://back' style='background:#fff;color:#111;text-align:center;padding:13px;border-radius:99px;font-weight:600;text-decoration:none'>Go back</a>" +
+            "<a href='hush-danger://open' style='color:#f87171;text-align:center;padding:10px;text-decoration:none'>Open it anyway</a></div>"
         private const val FOCUS_HTML = "<!doctype html><meta name=viewport content='width=device-width'><title>Focus mode</title>" +
             "<body style='margin:0;display:grid;place-items:center;height:100vh;font:16px system-ui;background:#111;color:#eee;text-align:center'>" +
             "<div><div style='font:300 54px Georgia,serif'>hush.</div><p>Focus mode is on.<br>This site is paused for now.</p></div>"

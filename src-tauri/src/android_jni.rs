@@ -10,7 +10,7 @@ pub extern "system" fn Java_app_hush_browser_Native_shouldBlock(
     let (u, s, k): (String, String, String) = (get(&mut env, &url), get(&mut env, &source), get(&mut env, &kind));
     // A Rust panic must never cross into Java: it would abort the whole app (inside WebView's thread).
     std::panic::catch_unwind(|| crate::BLOCKER.get().map(|b| {
-        let blocked = b.check_request(&u, &s, &k);
+        let blocked = crate::danger::listed(&u) || b.check_request(&u, &s, &k);
         if blocked { b.total.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
         blocked
     }).unwrap_or(false)).unwrap_or(false) as jboolean
@@ -91,4 +91,18 @@ pub extern "system" fn Java_app_hush_browser_Native_floatJs(env: JNIEnv, _c: JCl
 pub extern "system" fn Java_app_hush_browser_Native_setDiskKey(mut env: JNIEnv, _c: JClass, key: JString) {
     let k: String = env.get_string(&key).map(|s| s.into()).unwrap_or_default();
     *crate::seal::KEY.write() = crate::seal::unhex32(&k).map(crate::seal::Key::Ready).unwrap_or(crate::seal::Key::Error);
+}
+#[no_mangle]
+pub extern "system" fn Java_app_hush_browser_Native_danger(mut env: JNIEnv, _c: JClass, url: JString) -> jboolean {
+    let u: String = env.get_string(&url).map(|s| s.into()).unwrap_or_default();
+    std::panic::catch_unwind(|| crate::danger::listed(&u)).unwrap_or(false) as jboolean
+}
+#[no_mangle]
+pub extern "system" fn Java_app_hush_browser_Native_dangerAllow(mut env: JNIEnv, _c: JClass, host: JString) {
+    let h: String = env.get_string(&host).map(|s| s.into()).unwrap_or_default(); let _ = std::panic::catch_unwind(|| crate::danger::allow(&h));
+}
+/// A page is being opened in Tor mode: give its site a route of its own.
+#[no_mangle]
+pub extern "system" fn Java_app_hush_browser_Native_torVisit(mut env: JNIEnv, _c: JClass, host: JString) {
+    let h: String = env.get_string(&host).map(|s| s.into()).unwrap_or_default(); let _ = std::panic::catch_unwind(|| crate::tor::visit(&h));
 }

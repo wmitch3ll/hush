@@ -26,6 +26,9 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Android: marked as sensitive (no preview, no sync), cleared after a minute.
+#[cfg(target_os = "android")]
+pub fn copy_secret(app: &AppHandle, text: &str) -> Result<(), String> { call(app, "copySecret", json!({ "value": text })).map(|_| ()) }
 /// Start over with a new key for Hush's own files (the old one can't be read any more).
 #[cfg(target_os = "android")]
 pub fn fresh_key(app: &AppHandle) { let _ = call(app, "freshKey", json!({})); }

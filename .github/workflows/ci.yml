@@ -58,13 +58,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0   # v2
         with: { workspaces: "src-tauri", key: android }
       # Gradle calls back into the CLI that ran `init`; the cargo-installed one is what it expects. rust-cache keeps the binary.
-      - run: command -v cargo-tauri || cargo install tauri-cli --version "^2" --locked
+      - run: command -v cargo-tauri || cargo install tauri-cli --version "=2.13.1" --locked
       - run: sh tools/fetch-lists.sh
       - name: Refresh uBlock Origin scriptlets (YouTube / anti-adblock)
         run: |
-          git clone -q --depth 1 https://github.com/gorhill/uBlock /tmp/ublock
-          git clone -q --depth 1 --branch gh-pages https://github.com/uBlockOrigin/uAssets /tmp/uassets
-          node tools/build-scriptlets.mjs /tmp/ublock /tmp/uassets
+          sh tools/get-ublock.sh
       # Permanent signing key so each build installs over the last one (main branch only). In order of preference:
       #  1. HUSH_KEYSTORE_B64 secret: the key itself.
       #  2. HUSH_KEY_PASS secret (any long random text): the key stays in the Actions cache, but locked with that text (cache "hush-signing-enc-v1").
@@ -167,15 +165,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0   # v2
         with: { workspaces: "src-tauri", key: "win-${{ matrix.arch }}" }
       - shell: bash
-        run: command -v cargo-tauri || cargo install tauri-cli --version "^2" --locked
+        run: command -v cargo-tauri || cargo install tauri-cli --version "=2.13.1" --locked
       - shell: bash
         run: sh tools/fetch-lists.sh
       - name: Refresh uBlock Origin scriptlets
         shell: bash
         run: |
-          git clone -q --depth 1 https://github.com/gorhill/uBlock /tmp/ublock
-          git clone -q --depth 1 --branch gh-pages https://github.com/uBlockOrigin/uAssets /tmp/uassets
-          node tools/build-scriptlets.mjs /tmp/ublock /tmp/uassets
+          sh tools/get-ublock.sh
       - name: Version from build number
         shell: bash
         run: |
@@ -196,11 +192,14 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [android, windows-installer, ui-tests]
     runs-on: ubuntu-latest
-    permissions: { contents: write }
+    permissions: { contents: write, id-token: write, attestations: write }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
         with: { path: dist, merge-multiple: true }
+      # Signed proof, in GitHub's public log, that exactly these files came out of this workflow at this commit:  gh attestation verify Hush-setup.exe --repo wmitch3ll/hush
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8   # v4.2.2
+        with: { subject-path: "dist/*" }
       - name: Publish release
         env: { GH_TOKEN: "${{ github.token }}", MSG: "${{ github.event.head_commit.message }}" }
         run: |

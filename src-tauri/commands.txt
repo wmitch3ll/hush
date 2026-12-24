@@ -88,3 +88,5 @@ tor_state
 update_lists
 watch_check
 store_fresh
+danger_allow
+copy_secret

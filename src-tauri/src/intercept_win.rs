@@ -45,7 +45,7 @@ pub fn install(wv: &tauri::Webview, blocker: Arc<Blocker>) {
             core2.Source(&mut src)?;
             let src = take_pwstr(src);
             // Blocker::check_request is lock-light (RwLock read); safe on the UI thread.
-            if blocker.check_request(&uri, if src.is_empty() { &uri } else { &src }, kind(ctx)) {
+            if crate::danger::listed(&uri) || blocker.check_request(&uri, if src.is_empty() { &uri } else { &src }, kind(ctx)) {
                 let n = blocker.bump(&label);
                 let _ = app.emit("blocked", serde_json::json!({ "tab": label, "count": n }));
                 let env = core2.cast::<ICoreWebView2_2>()?.Environment()?;

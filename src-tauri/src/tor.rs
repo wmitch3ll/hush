@@ -96,13 +96,30 @@ async fn start(app: &AppHandle) -> Result<u16, String> {
     Ok(port)
 }
 
+/// Every site you open in a Tor tab gets a route (and so an address) of its own: two sites can't recognise you by sharing one.
+/// Things from other places that pages load (scripts, pictures) keep the common route; a route per server would make pages crawl.
+static SITES: LazyLock<Mutex<std::collections::HashMap<String, IsolationToken>>> = LazyLock::new(Default::default);
+/// "news.bbc.co.uk" -> "bbc.co.uk". Rough on purpose: a wrong guess only means two names share a route.
+fn site(host: &str) -> String {
+    let h = host.trim_end_matches('.').to_ascii_lowercase(); let p: Vec<&str> = h.split('.').collect();
+    if p.len() < 3 || h.parse::<std::net::IpAddr>().is_ok() { return h; }
+    let n = if p[p.len() - 1].len() == 2 && p[p.len() - 2].len() <= 3 { 3 } else { 2 }; p[p.len() - n..].join(".")
+}
+pub fn visit(host: &str) { if host.is_empty() { return; } let mut s = SITES.lock(); if s.len() > 2000 { s.clear(); } s.entry(site(host)).or_insert_with(IsolationToken::new); }
+#[cfg(test)]
+mod tests { use super::*;
+    #[test] fn routes_per_site() {
+        assert_eq!(site("www.example.com"), "example.com"); assert_eq!(site("news.bbc.co.uk"), "bbc.co.uk"); assert_eq!(site("192.168.1.1"), "192.168.1.1"); assert_eq!(site("abc.onion"), "abc.onion");
+        visit("a.first.example"); visit("second.example"); let s = SITES.lock(); assert!(s["first.example"] != s["second.example"]); assert!(!s.contains_key("third.example"));
+    } }
+
 /// New identity: every new connection uses fresh Tor circuits (new exit, new IP). Tabs should be reloaded.
 #[tauri::command]
 pub async fn tor_new_identity(app: AppHandle) -> Result<(), String> {
     let mut t = TOR.lock();
     if t.client.is_none() { return Err("Tor isn’t on".into()); }
     t.iso = Some(IsolationToken::new());
-    drop(t);
+    drop(t); SITES.lock().clear();
     *MSG_ISO.lock() = IsolationToken::new();   // Murmur's connections too (they reconnect on fresh circuits)
     status(&app, "ready", "New identity — reload pages to use it");
     Ok(())
@@ -144,7 +161,8 @@ async fn serve(mut s: TcpStream) -> std::io::Result<()> {
     let (client, iso) = { let t = TOR.lock(); (t.client.clone(), t.iso) };
     let Some(client) = client else { s.write_all(&[5, 1, 0, 1, 0, 0, 0, 0, 0, 0]).await?; return Ok(()) };
     let mut prefs = StreamPrefs::new();
-    if let Some(i) = iso { prefs.set_isolation(i); }
+    let own = SITES.lock().get(&site(&host)).copied();
+    if let Some(i) = own.or(iso) { prefs.set_isolation(i); }
     prefs.connect_to_onion_services(arti_client::config::BoolOrAuto::Explicit(true));   // .onion sites
     match client.connect_with_prefs((host.as_str(), port), &prefs).await {
         Ok(tor) => {

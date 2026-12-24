@@ -9,4 +9,5 @@ curl -fsSL https://ublockorigin.github.io/uAssets/filters/quick-fixes.min.txt -o
 # Optional extras (then add include_str! entries in lib.rs load_lists()):
 # curl -fsSL https://ublockorigin.github.io/uAssets/filters/filters.min.txt -o "$D/ubo-filters.txt"
 # curl -fsSL https://ublockorigin.github.io/uAssets/filters/privacy.min.txt -o "$D/ubo-privacy.txt"
+curl -fsSL https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.mini-onlydomains.txt -o "$D/danger.new" && [ "$(wc -l < "$D/danger.new")" -gt 20000 ] && mv "$D/danger.new" "$D/danger.dat"   # phishing + malware (GPLv3)
 echo "lists updated"; wc -c "$D"/*.txt

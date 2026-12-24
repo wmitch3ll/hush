@@ -1,0 +1,8 @@
+# Reviewed on 2026-12-24. Listed here so that a red check always means something NEW. Remove a line as soon as Arti (the Tor engine) allows the fixed version.
+[advisories]
+ignore = [
+  # rsa: timing of private-key operations. Hush never uses an RSA private key: as a Tor client it only checks other people's RSA signatures.
+  "RUSTSEC-2023-0071",
+  # crypto-bigint: named in the lock file by an optional feature of the Tor engine that is off. It is not compiled into Hush.
+  "RUSTSEC-2026-0387",
+]

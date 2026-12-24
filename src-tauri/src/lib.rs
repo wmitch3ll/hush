@@ -3,6 +3,7 @@
 mod blocker;
 mod store;
 mod seal;
+mod danger;
 #[cfg(desktop)] mod desktop;
 #[cfg(desktop)] mod extensions;
 #[cfg(mobile)] mod mobile;
@@ -110,6 +111,7 @@ fn refresh_page_prefs(s: &store::Store) {
     p.wheel = s.settings.ui.get("wheel").map(|v| v.as_str()).unwrap_or("back,forward,reload,newtab,closetab,screenshot").split(',')
         .filter(|x| !x.is_empty() && x.len() < 16 && x.chars().all(|c| c.is_ascii_lowercase())).take(8).map(str::to_string).collect();
     p.fp_off = s.settings.ui.get("fp_off").map(|v| v.split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+    danger::ON.store(s.settings.ui.get("danger").map(|v| v != "off").unwrap_or(true), std::sync::atomic::Ordering::SeqCst);
     p.sec = s.settings.ui.get("sec_level").filter(|v| matches!(v.as_str(), "safer" | "safest")).cloned().unwrap_or_else(|| "standard".into());
     p.js_allow = s.settings.ui.get("js_allow").map(|v| v.split(',').map(|x| x.trim().trim_start_matches("www.").to_lowercase()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
     p.tor_sites = s.settings.ui.get("tor_sites").map(|v| v.split(',').map(|x| x.trim().trim_start_matches("www.").to_lowercase()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
@@ -310,6 +312,7 @@ pub fn init_state(app: &AppHandle) {
     refresh_page_prefs(&s);
     *st.history.lock() = store::load_history(app);
     *st.store.lock() = s;
+    danger::start(app.clone());
     // Parsing the full filter lists takes seconds (much longer in debug builds / on phones). On mobile, do it
     // off the main thread so the app can start; pages load unfiltered for those first seconds.
     // TODO(R-61): load a serialized engine instead of parsing text at startup.
@@ -440,6 +443,37 @@ async fn get_state(app: AppHandle) -> Value {
     let s = app.state::<AppState>().store.lock().clone();
     json!({ "locked": locked, "settings": s.settings, "bookmarks": s.bookmarks, "custom_filters": s.custom_filters.len(), "filters": s.custom_filters, "allow_sites": s.allow_sites,
             "site_dark": s.site_dark, "site_boost": s.site_boost, "session": s.session, "platform": if cfg!(mobile) { "mobile" } else { "desktop" } })
+}
+/// You chose to open a site on the dangerous list anyway (until Hush closes).
+#[tauri::command]
+async fn danger_allow(host: String) { danger::allow(&host); }
+/// Copy a password: kept out of clipboard history and cloud clipboards, and cleared again after a minute.
+#[tauri::command]
+async fn copy_secret(app: AppHandle, text: String) -> Result<(), String> {
+    #[cfg(windows)] { let _ = app; return clip::copy(&text); }
+    #[cfg(target_os = "android")] { return mobile::copy_secret(&app, &text); }
+    #[cfg(not(any(windows, target_os = "android")))] { let _ = (app, text); Err("not available".into()) }
+}
+#[cfg(windows)]
+mod clip {
+    use windows::{core::PCWSTR, Win32::{Foundation::{GlobalFree, HANDLE, HGLOBAL}, System::{DataExchange::*, Memory::*}}};
+    unsafe fn put(format: u32, bytes: &[u8]) -> Result<(), String> {
+        let m: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(|e| e.to_string())?; let p = GlobalLock(m) as *mut u8;
+        if p.is_null() { let _ = GlobalFree(Some(m)); return Err("no memory".into()); }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len()); let _ = GlobalUnlock(m);
+        SetClipboardData(format, Some(HANDLE(m.0))).map(|_| ()).map_err(|e| e.to_string())
+    }
+    fn open() -> bool { for _ in 0..10 { if unsafe { OpenClipboard(None) }.is_ok() { return true; } std::thread::sleep(std::time::Duration::from_millis(30)); } false }
+    pub fn copy(text: &str) -> Result<(), String> { unsafe {
+        if !open() { return Err("the clipboard is busy".into()); }
+        let r = (|| { EmptyClipboard().map_err(|e| e.to_string())?;
+            let w: Vec<u8> = text.encode_utf16().chain([0]).flat_map(|c| c.to_le_bytes()).collect(); put(13, &w)?;   // CF_UNICODETEXT
+            for n in ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"] {
+                let n: Vec<u16> = n.encode_utf16().chain([0]).collect(); let f = RegisterClipboardFormatW(PCWSTR(n.as_ptr())); if f != 0 { put(f, &0u32.to_le_bytes())?; } }
+            Ok(()) })();
+        let _ = CloseClipboard(); r?; let mine = GetClipboardSequenceNumber();
+        std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_secs(60)); if GetClipboardSequenceNumber() == mine && open() { let _ = EmptyClipboard(); let _ = CloseClipboard(); } });
+        Ok(()) } }
 }
 /// Settings, bookmarks and history couldn't be unlocked and the user chose to start over.
 #[tauri::command]
@@ -791,6 +825,7 @@ async fn update_lists(app: AppHandle) -> Result<String, String> {
         std::fs::write(dir.join(name), body).map_err(|e| e.to_string())?;
         n += 1;
     }
+    { let a = app.clone(); let _ = tauri::async_runtime::spawn_blocking(move || danger::refresh(&a)).await; }
     rebuild(&app);
     #[cfg(target_os = "ios")] mobile::push_shards(&app);
     Ok(format!("{n} lists updated"))
@@ -810,7 +845,7 @@ pub fn run() {
     #[cfg(mobile)] let b = b.plugin(tabs_plugin::init());
     #[cfg(desktop)] let b = b
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| desktop::show_main(app)))
-        .invoke_handler(tauri::generate_handler![toggle_shield, get_state, store_fresh, set_setting, bookmark_add, bookmark_remove,
+        .invoke_handler(tauri::generate_handler![toggle_shield, get_state, store_fresh, danger_allow, copy_secret, set_setting, bookmark_add, bookmark_remove,
             add_custom_filter, export_data, import_data, update_lists,
             site_dark, get_stats, history_add, history_list, history_clear, suggest, session_save,
             install_update, check_update, app_info, import_bookmarks, pwned_range, pdf_fetch, fetch_text, feed_get,
@@ -823,7 +858,7 @@ pub fn run() {
             desktop::download_open, desktop::download_reveal, desktop::download_read, desktop::float_tab, desktop::float_close, tor::tor_start, tor::tor_new_identity, tor::tor_state, watch_check, msgnet::msg_ws_open, msgnet::site_icon, msgnet::public_feed, msgnet::scores_get, msgnet::news_get, msgnet::groq_chat, msgnet::msg_ws_send, msgnet::msg_ws_close, msgnet::net_clock, msgnet::blob_put, msgnet::blob_put_b64, msgnet::blob_get, msgnet::blob_del, msgnet::secret_set, msgnet::secret_get, msgnet::secret_del])
         .setup(desktop::setup);
     #[cfg(mobile)] let b = b
-        .invoke_handler(tauri::generate_handler![toggle_shield, get_state, store_fresh, set_setting, bookmark_add, bookmark_remove,
+        .invoke_handler(tauri::generate_handler![toggle_shield, get_state, store_fresh, danger_allow, copy_secret, set_setting, bookmark_add, bookmark_remove,
             add_custom_filter, export_data, import_data, update_lists,
             site_dark, get_stats, history_add, history_list, history_clear, suggest, session_save,
             check_update, app_info, import_bookmarks, pwned_range, pdf_fetch, fetch_text, feed_get,

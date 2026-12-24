@@ -8,6 +8,9 @@ object Native {
     /** uBlock Origin scriptlets for YouTube / anti-adblock sites, run at document start. */
     external fun scriptletJs(fresh: Boolean): String
     external fun setDiskKey(key: String)
+    external fun danger(url: String): Boolean
+    external fun dangerAllow(host: String)
+    external fun torVisit(host: String)
     /** True when Focus mode is on and this page's site is on the focus list. */
     external fun focusBlock(url: String): Boolean
     /** "Always open through Tor" sites. */
