@@ -49,6 +49,7 @@ jobs:
           ls node_modules/onnxruntime-web/dist/ | grep -E 'jsep|asyncify|webgpu' || true
           for f in node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.mjs node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.mjs; do [ -f "$f" ] && cp "$f" "$GITHUB_WORKSPACE/ui/vendor/ort/"; done
           echo "$ORT" > "$GITHUB_WORKSPACE/ui/vendor/ort/VERSION"
+          sha256sum node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm | cut -d" " -f1 > "$GITHUB_WORKSPACE/ui/vendor/ort/WASM_SHA256"
           ls -la "$GITHUB_WORKSPACE/ui/vendor/ort" "$GITHUB_WORKSPACE/ui/vendor/transformers.mjs"
           } 2>&1 | tee /tmp/log.txt
       - if: failure()

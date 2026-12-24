@@ -26,6 +26,10 @@ window.__TAURI__={core:{invoke:async(c,a)=>{
  if(/^(list_|get_|history_|bookmarks_)/.test(c))return []; return null},convertFileSrc:x=>x},
  event:{listen:async(e,f)=>{(window.__ev[e]=window.__ev[e]||[]).push(f);return()=>{}},emit:async()=>{},emitTo:async()=>{}},
  window:{getCurrentWindow:()=>new Proxy({},{get:(t,k)=>k==='then'?undefined:async()=>()=>{}})}};
+// Calls only use local addresses. Where the test machine's own address isn't one, show it to Hush as 192.168.77.x and swap it back for the engine.
+(()=>{const P=RTCPeerConnection.prototype,g=Object.getOwnPropertyDescriptor(P,'localDescription').get,s=P.setRemoteDescription;
+ Object.defineProperty(P,'localDescription',{get(){const d=g.call(this);return d&&{type:d.type,sdp:d.sdp.replace(/192\.0\.2\.(\d+)/g,'192.168.77.$1')}}});
+ P.setRemoteDescription=function(d){return s.call(this,{type:d.type,sdp:d.sdp.replace(/192\.168\.77\.(\d+)/g,'192.0.2.$1')})}})();
 window.__fire=p=>(window.__ev['msg-ws']||[]).forEach(f=>f({payload:p}));
 window.addEventListener('unhandledrejection',e=>window.__rej.push(String((e.reason&&e.reason.stack)||e.reason)));
 '''
@@ -72,7 +76,7 @@ with sync_playwright() as p:
     def device(page,name,android):
         ctx=b.new_context(viewport={'width':390,'height':780} if android else {'width':1280,'height':800},has_touch=android,permissions=['microphone','camera'])
         pg=ctx.new_page(); pg.on('pageerror',lambda e:errs.append(name+': '+str(e)+' '+' '.join((e.stack or '').split('\n')[1:3])))
-        pg.add_init_script(MOCK.replace('__AND__','true' if android else 'false')); pg.goto('http://localhost:8797/'+page); pg.wait_for_timeout(900); return pg
+        pg.add_init_script(MOCK.replace('__AND__','true' if android else 'false')); pg.goto('http://localhost:8797/'+page); pg.wait_for_function('()=>typeof HM!=="undefined"'); pg.wait_for_timeout(900); return pg
     OPEN_D="()=>openDock('murmur')"; OPEN_M="()=>openMsgs()"
     alice=device('index.html','alice',False); bob=device('mobile.html','bob',True); P=[alice,bob]
     for pg,o,n in((alice,OPEN_D,'Alice'),(bob,OPEN_M,'Bob')):

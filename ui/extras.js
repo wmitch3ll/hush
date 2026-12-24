@@ -376,12 +376,13 @@ window.HushX = function (A) {
   const groqModelsCache = () => { try { const c = JSON.parse(localStorage.getItem('hush.ai.groqModels') || 'null'); return c && Date.now() - c.at < 86400e3 ? c.list : null; } catch (e) { return null; } };
   async function groqModels() {
     const c = groqModelsCache(); if (c && c.length) return c;
-    const w = await window.__TAURI__.core.invoke('groq_chat', { key: groqKey(), path: 'models', direct: groqVia === 'direct' || undefined }); groqVia = w.via || groqVia;
+    const w = await window.__TAURI__.core.invoke('groq_chat', { key: groqKey(), path: 'models', direct: groqVia === 'direct' && !torNow() || undefined, onlyTor: torNow() }); groqVia = w.via || groqVia;
     const ids = ((JSON.parse(w.body || '{}').data) || []).filter(m => m && m.id && m.active !== false).map(m => m.id)
       .filter(id => !/whisper|tts|guard|embed|playai|distil|orpheus|compound|safeguard|prompt/i.test(id));
     const list = ids.map(id => [GROQ_PREF.findIndex(r => r.test(id)), id]).sort((a, b) => a[0] - b[0]).map(x => x[1]).slice(0, 3);
     try { localStorage.setItem('hush.ai.groqModels', JSON.stringify({ at: Date.now(), list })); } catch (e) {}
     return list; }
+  const torNow = () => !!(A.torOn && A.torOn());   // while Tor is in use the assistant may not fall back to a direct connection
   let groqVia = '';
   const groqKey = () => { try { return localStorage.getItem('hush.ai.groq') || ''; } catch (e) { return ''; } };
   async function groqAsk(prompt, on, max) {
@@ -389,7 +390,7 @@ window.HushX = function (A) {
     try { models = await groqModels(); } catch (e) { const m = String(e && e.message || e); if (/key|limit|reach/i.test(m)) throw new Error(m); }
     if (!models.length) models = ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile'];
     for (const model of models) {
-      try { const w = await window.__TAURI__.core.invoke('groq_chat', { key: groqKey(), direct: groqVia === 'direct' || undefined, body: JSON.stringify({ model, max_tokens: Math.min(2048, max || 700), temperature: 0.4,
+      try { const w = await window.__TAURI__.core.invoke('groq_chat', { key: groqKey(), direct: groqVia === 'direct' && !torNow() || undefined, onlyTor: torNow(), body: JSON.stringify({ model, max_tokens: Math.min(2048, max || 700), temperature: 0.4,
           messages: [{ role: 'system', content: 'You are ' + aiName() + ', a helpful, concise assistant inside the Hush privacy browser. Answer clearly; use short paragraphs or bullet points.' }, { role: 'user', content: String(prompt).slice(0, 60000) }] }) });
         // Groq's firewall often blocks Tor; then Hush goes direct. Remember that for this session (saves a slow failed try each time).
         groqVia = w.via || 'tor'; const r = JSON.parse(w.body || '{}'); try { localStorage.setItem('hush.ai.groqModel', model); } catch (e) {}

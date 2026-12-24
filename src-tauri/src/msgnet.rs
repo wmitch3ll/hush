@@ -321,7 +321,8 @@ pub async fn scores_get(league: String, date: Option<String>) -> Result<String, 
 /// Tries Tor first (Groq never sees your IP); Groq's firewall often blocks Tor, so on any refusal it goes direct.
 /// Returns {"via":"tor"|"direct","body":"…"}. Only ever talks to api.groq.com/openai/v1; the key goes only to Groq.
 #[tauri::command]
-pub async fn groq_chat(app: AppHandle, key: String, body: Option<String>, direct: Option<bool>, path: Option<String>) -> Result<serde_json::Value, String> {
+pub async fn groq_chat(app: AppHandle, key: String, body: Option<String>, direct: Option<bool>, path: Option<String>, only_tor: Option<bool>) -> Result<serde_json::Value, String> {
+    let only_tor = only_tor.unwrap_or(false); let direct = if only_tor { None } else { direct };
     if key.len() < 20 || key.len() > 200 || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') { return Err("That doesn’t look like a Groq key".into()); }
     let path = path.unwrap_or_else(|| "chat/completions".into());
     if path != "chat/completions" && path != "models" { return Err("not allowed".into()); }
@@ -344,6 +345,7 @@ pub async fn groq_chat(app: AppHandle, key: String, body: Option<String>, direct
             if api { check(st, &txt)?; return Ok(serde_json::json!({ "via": "tor", "body": txt })); }
         }
     }
+    if only_tor { return Err("Groq couldn’t be reached through Tor. Leave Tor to let the assistant connect directly.".into()); }
     let (k, b, u, m) = (key.clone(), body.clone(), url.clone(), method);
     let (st, txt) = tauri::async_runtime::spawn_blocking(move || {
         let req = if m == "GET" { ureq::get(&u) } else { ureq::post(&u) }
@@ -427,9 +429,12 @@ pub fn secret_set(app: AppHandle, name: String, value: String) -> Result<(), Str
     let p = secret_path(&app, &name)?;
     #[cfg(windows)] let bytes = dpapi(value.as_bytes(), false)?;
     #[cfg(not(windows))] let bytes = value.into_bytes();
-    std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
-    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)); }
-    Ok(())
+    // Written next to the old one and swapped in: these files hold the keys to everything else, so a power cut must not leave half of one.
+    use std::io::Write;
+    let tmp = p.with_extension("new"); let mut o = std::fs::OpenOptions::new(); o.write(true).create(true).truncate(true);
+    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
+    let mut f = o.open(&tmp).map_err(|e| e.to_string())?; f.write_all(&bytes).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?; drop(f);
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
 }
 #[tauri::command]
 pub fn secret_get(app: AppHandle, name: String) -> Result<Option<String>, String> {

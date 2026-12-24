@@ -3,7 +3,7 @@
 // HUSH_KEEP.init(secret) once;  await HUSH_KEEP.around(() => native wipe)
 window.HUSH_KEEP = (() => {
   let secret = null; const SENT = 'hush.keep.sentinel', PART = 60000;
-  const all = () => { const o = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k !== SENT) o[k] = localStorage.getItem(k); } return o; };
+  const all = () => { const o = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k !== SENT) o[k] = localStorage.getItem(k); } return window.HUSH_SAFE ? { ...o, ...HUSH_SAFE.entries() } : o; };
   const put = o => { for (const [k, v] of Object.entries(o)) if (localStorage.getItem(k) == null) try { localStorage.setItem(k, v); } catch {} };
   const p = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   const open = (name, up) => { const r = indexedDB.open(name, 1); if (up) r.onupgradeneeded = () => up(r.result); return p(r); };
@@ -22,8 +22,8 @@ window.HUSH_KEEP = (() => {
     // The engine wipes in the background: wait until our marker is gone (or long enough that it clearly isn't touching us).
     for (let i = 0; wiped && i < 40 && localStorage.getItem(SENT); i++) await new Promise(r => setTimeout(r, 100));
     if (wiped) await new Promise(r => setTimeout(r, 400)); localStorage.removeItem(SENT);
-    put(ls); await putFiles(fs).catch(() => {}); if (secret) await drop(); if (err) throw err; }
+    put(ls); if (wiped && window.HUSH_SAFE) await HUSH_SAFE.rewrite(); await putFiles(fs).catch(() => {}); if (secret) await drop(); if (err) throw err; }
   /** Start-up: finish a wipe that was interrupted. Returns true if something was put back (then reload). */
-  async function init(s) { secret = s; try { const o = await unstash(); if (!o) return false; const missing = Object.keys(o).some(k => localStorage.getItem(k) == null); put(o); localStorage.removeItem(SENT); await drop(); return missing; } catch { return false; } }
+  async function init(s) { secret = s; try { const o = await unstash(); if (!o) return false; const missing = Object.keys(o).some(k => localStorage.getItem(k) == null); put(o); if (window.HUSH_SAFE) await HUSH_SAFE.flush(); localStorage.removeItem(SENT); await drop(); return missing; } catch { return false; } }
   return { init, around };
 })();

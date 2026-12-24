@@ -15,7 +15,7 @@ window.HushEcho = function (A) {
   const profiles = () => LS.get('profiles', {});
   const follows = () => LS.get('follow', []);
   const tagOf = pk => (M.npub(pk).slice(5, 9));
-  const nameOf = pk => pk === me() ? (prof()?.name || 'You') : (profiles()[pk]?.name || (M.contacts()[pk]?.name) || 'Hush user');
+  const nameOf = pk => pk === me() ? (prof()?.name || 'You') : (M.contacts()[pk]?.named && M.contacts()[pk].name) || (profiles()[pk]?.name || (M.contacts()[pk]?.name) || 'Hush user');
   const isFriend = pk => M.friends().includes(pk);
   const expired = p => p.exp && p.exp * 1000 < Date.now();
   const normUrl = u => { try { const x = new URL(u); x.hash = ''; for (const k of [...x.searchParams.keys()]) if (/^(utm_|fbclid|gclid|mc_|ref$|si$)/.test(k)) x.searchParams.delete(k); return x.toString().replace(/\/$/, ''); } catch { return ''; } };
@@ -27,7 +27,8 @@ window.HushEcho = function (A) {
 
   // ---------------------------------------------------------------- store
   const posts = () => LS.get('posts', {});          // every post we know: id -> post
-  function savePost(p) { const all = posts(); const old = all[p.id];
+  function savePost(p) { if (!/^[0-9a-f]{64}$/.test(p.id || '')) return p; const all = posts(); const old = all[p.id];
+    if (old && old.pk !== p.pk) return old;
     all[p.id] = { ...(old || {}), ...p, likes: [...new Set([...(old?.likes || []), ...(p.likes || [])])], votes: { ...(old?.votes || {}), ...(p.votes || {}) } };
     const ids = Object.keys(all); if (ids.length > 2500) { ids.sort((a, b) => all[a].at - all[b].at).slice(0, ids.length - 2500).forEach(i => { if (all[i].pk !== me()) delete all[i]; }); }
     LS.set('posts', all); return all[p.id]; }
@@ -46,18 +47,20 @@ window.HushEcho = function (A) {
   const badge = () => A.badge && A.badge(unread());
 
   // ---------------------------------------------------------------- receiving
+  /** The post an event is about. Only a real id: a name like "__proto__" would reach into the page's own objects. */
+  const tid = e => { const t = (e.tags.find(x => x[0] === 'e') || [])[1]; return /^[0-9a-f]{64}$/.test(t || '') ? t : null; };
   function onPrivate(r) {     // from Murmur: unwrapped rumor (already checked the wrap/seal)
     if (r.kind === K_PROFILE) { if (r.pubkey === me()) return; try { const j = JSON.parse(r.content); setProfile(r.pubkey, { name: String(j.name || '').slice(0, 40), bio: String(j.bio || '').slice(0, 300), public: !!j.public, echo: true, at: r.created_at, pin: /^[0-9a-f]{64}$/.test(j.pin || '') ? j.pin : null }); } catch {} return; }
     if (r.kind === K_POST) {
       const del = (r.tags.find(x => x[0] === 'delete') || [])[1];
-      if (del) { const all = posts(); if (all[del]?.pk === r.pubkey) { delete all[del]; LS.set('posts', all); if (view.open) paint(); } return; }
+      if (del) { const all = posts(); if (Object.hasOwn(all, del) && all[del].pk === r.pubkey) { delete all[del]; LS.set('posts', all); if (view.open) paint(); } return; }
       if (r.pubkey !== me() && !isFriend(r.pubkey) && !(r.tags.some(x => x[0] === 'p' && x[1] === me()))) return;   // only friends (or replies to me)
       const p = savePost(fromEvent(r, 'friends'));
       if (p.replyTo === me()) notify({ k: 'r' + p.id, type: 'reply', from: p.pk, post: p.reply, reply: p.id });
       setProfile(r.pubkey, { echo: true });
       if (view.open) paint(); return; }
     if (r.kind === K_VOTE) return gotVote(r);
-    if (r.kind === K_LIKE) { const target = (r.tags.find(x => x[0] === 'e') || [])[1]; const all = posts(); const p = all[target]; if (!p) return;
+    if (r.kind === K_LIKE) { const target = tid(r); if (!target) return; const all = posts(); const p = all[target]; if (!p) return;
       const un = r.content === '-'; p.likes = (p.likes || []).filter(x => x !== r.pubkey); if (!un) p.likes.push(r.pubkey); LS.set('posts', all);
       if (!un && p.pk === me()) notify({ k: 'l' + target + r.pubkey, type: 'like', from: r.pubkey, post: target }); if (view.open) paint(); }
   }
@@ -68,16 +71,16 @@ window.HushEcho = function (A) {
       setProfile(e.pubkey, { name: String(j.name || '').slice(0, 40), bio: String(j.bio || '').slice(0, 300), public: true, echo: true, at: e.created_at, avatar: okm(j.avatar), banner: okm(j.banner), pin: /^[0-9a-f]{64}$/.test(j.pin || '') ? j.pin : null }); } catch {} return; }
     if (e.kind === K_PACK) { try { const ppl = e.tags.filter(t => t[0] === 'p' && /^[0-9a-f]{64}$/.test(t[1])).map(t => t[1]).slice(0, 150); const d = (e.tags.find(t => t[0] === 'd') || [])[1] || '';
       const name = String((e.tags.find(t => t[0] === 'title') || [])[1] || 'Starter pack').slice(0, 60); if (!ppl.length) return; const all = LS.get('packs', {}); all[e.pubkey + ':' + d] = { id: e.pubkey + ':' + d, pk: e.pubkey, name, people: ppl, at: e.created_at }; LS.set('packs', all); } catch {} return; }
-    if (e.kind === 5) { const all = posts(); for (const t of e.tags) if (t[0] === 'e' && all[t[1]]?.pk === e.pubkey) delete all[t[1]]; LS.set('posts', all); if (view.open) paint(); return; }
+    if (e.kind === 5) { const all = posts(); for (const t of e.tags) if (t[0] === 'e' && Object.hasOwn(all, t[1]) && all[t[1]].pk === e.pubkey) delete all[t[1]]; LS.set('posts', all); if (view.open) paint(); return; }
     if (e.kind === K_POST) { const p = savePost(fromEvent(e, 'public')); if (p.replyTo === me()) notify({ k: 'r' + p.id, type: 'reply', from: p.pk, post: p.reply, reply: p.id }); if (view.open) paint(); return; }
     if (e.kind === K_VOTE) return gotVote(e);
-    if (e.kind === K_LIKE) { const target = (e.tags.find(x => x[0] === 'e') || [])[1]; const all = posts(); const p = all[target]; if (!p) { (pendLikes[target] = pendLikes[target] || new Set()).add(e.pubkey); return; }
+    if (e.kind === K_LIKE) { const target = tid(e); if (!target) return; const all = posts(); const p = all[target]; if (!p) { (pendLikes[target] = pendLikes[target] || new Set()).add(e.pubkey); return; }
       if (!(p.likes || []).includes(e.pubkey)) { p.likes = [...(p.likes || []), e.pubkey]; LS.set('posts', all); } if (p.pk === me()) notify({ k: 'l' + target + e.pubkey, type: 'like', from: e.pubkey, post: target }); if (view.open) paint(); return; }
     if (e.kind === K_REPOST) { try { const orig = JSON.parse(e.content); if (orig && orig.kind === K_POST && N.verifyEvent(orig)) { savePost({ ...fromEvent(orig, 'public'), boostedBy: e.pubkey, boostAt: e.created_at * 1000 });
       if (orig.pubkey === me()) notify({ k: 'b' + e.id, type: 'repost', from: e.pubkey, post: orig.id }); if (view.open) paint(); } } catch {} }
   }
   const pendLikes = {};
-  function gotVote(e) { const target = (e.tags.find(x => x[0] === 'e') || [])[1], all = posts(), p = all[target]; if (!p || !p.poll) return;
+  function gotVote(e) { const target = tid(e); if (!target) return; const all = posts(), p = all[target]; if (!p || !p.poll) return;
     const i = parseInt(e.content, 10); p.votes = p.votes || {}; if (i >= 0 && i < p.poll.length) p.votes[e.pubkey] = i; else delete p.votes[e.pubkey];
     LS.set('posts', all); if (view.open) paint(); }
   function vote(p, i) { const mineV = (p.votes || {})[me()], v = mineV === i ? -1 : i;
@@ -602,7 +605,7 @@ window.HushEcho = function (A) {
   }
   // Boot (after Murmur): listen for friends' private Echo posts; refresh public subscriptions; backup support.
   M.onEcho(onPrivate);
-  M.onReset(() => { for (const k of ['me', 'posts', 'profiles', 'follow', 'notif', 'shared', 'kept', 'circles', 'saved', 'mseen', 'seenAt']) localStorage.removeItem('hush.echo.' + k); badge(); });
+  M.onReset(() => { if (window.HUSH_SAFE) HUSH_SAFE.forget('hush.echo.'); for (const k of Object.keys(localStorage)) if (k.startsWith('hush.echo.')) localStorage.removeItem(k); badge(); });
   M.onBackup(async () => ({ echo: { me: prof(), follow: follows(), circles: circles(), saved: saved(), posts: Object.fromEntries(Object.entries(posts()).filter(([, p]) => p.pk === me())) } }),
     async x => { if (!x.echo) return; if (x.echo.me) LS.set('me', x.echo.me); if (x.echo.follow) LS.set('follow', x.echo.follow); if (x.echo.circles) LS.set('circles', x.echo.circles); if (x.echo.saved) LS.set('saved', x.echo.saved); if (x.echo.posts) LS.set('posts', { ...posts(), ...x.echo.posts }); LS.set('shared', []); });
   async function boot() { if (!N || !await M.ready()) return; badge(); if (prof()) setTimeout(() => { subscribe(); keepAlive(); }, 4000); }

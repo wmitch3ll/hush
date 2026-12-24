@@ -28,8 +28,11 @@ window.HushMsg = function (A) {
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
   const idb = async (store, mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, mode); const r = fn(t.objectStore(store));
     t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }); };
-  const putFile = (id, blob) => idb('files', 'readwrite', s => s.put(blob, id));
-  const getFile = id => idb('files', 'readonly', s => s.get(id));
+  const SF = window.HUSH_SAFE || { sealBlob: async b => b, openBlob: async b => b, sealText: async t => t, openText: async t => t, on: () => false };
+  const putFile = async (id, blob) => { const v = await SF.sealBlob(blob, id); return idb('files', 'readwrite', s => s.put(v, id)); };
+  const getFile = async id => SF.openBlob(await idb('files', 'readonly', s => s.get(id)), id);
+  // Photos and files saved by older versions are encrypted one at a time, a little after start.
+  setTimeout(async () => { if (!SF.on()) return; try { for (const id of await idb('files', 'readonly', s => s.getAllKeys())) { const v = await idb('files', 'readonly', s => s.get(id)); if (v instanceof Blob) { await putFile(id, v); await new Promise(r => setTimeout(r, 60)); } } } catch (e) { console.warn('files', e); } }, 20000);
   const dropFile = async id => { if (urls[id]) { URL.revokeObjectURL(urls[id]); delete urls[id]; } await idb('files', 'readwrite', s => s.delete(id)).catch(() => {}); };
   const urls = {};
   async function fileUrl(id) { if (urls[id]) return urls[id]; const b = await getFile(id).catch(() => null); return b ? (urls[id] = URL.createObjectURL(b)) : null; }
@@ -98,7 +101,7 @@ window.HushMsg = function (A) {
   const initials = n => (n.trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2) || '?').toUpperCase();
 
   // ---------------------------------------------------------------- network (relays over Tor)
-  const conns = {}, byId = {}, pending = {};
+  const conns = {}, byId = {}, pending = Object.create(null);
   let status = 'off', started = false, lastErr = '', torSt = { state: 'idle', msg: '' };
   const okRelays = () => Object.values(conns).filter(c => c.open).length;
   function setStatus(s) { status = s; paintStatus(); }
@@ -145,14 +148,14 @@ window.HushMsg = function (A) {
       Object.entries(subs).forEach(([id, s]) => send(u, ['REQ', id, ...s.filters])); }
     else if (p.t === 'close') { c.err = p.d || c.err || ''; delete byId[p.id]; if (!okRelays()) setStatus(p.d ? 'error:' + p.d : 'connecting'); retry(u); }
     else if (p.t === 'msg') { let m; try { m = JSON.parse(p.d); } catch { return; }
-      if (m[0] === 'EVENT' && m[2]) { if (m[1] === 'hush') receive(m[2]); else if (subs[m[1]]) { if (!subSeen.has(m[2].id)) { subSeen.add(m[2].id); try { if (N.verifyEvent(m[2])) subs[m[1]].onEvent(m[2]); } catch {} } } }
+      if (m[0] === 'EVENT' && m[2]) { if (m[1] === 'hush') receive(m[2]); else if (subs[m[1]]) { if (!subSeen.has(m[2].id)) { try { if (N.verifyEvent(m[2])) { subSeen.add(m[2].id); if (subSeen.size > 20000) subSeen.clear(); subs[m[1]].onEvent(m[2]); } } catch {} } } }
       else if (m[0] === 'EOSE' && subs[m[1]]) { const s = subs[m[1]]; s.eose = (s.eose || 0) + 1; if (s.eose === 1 && s.onEose) s.onEose(); }
       else if (m[0] === 'OK' && m[2]) { outboxDone(m[1]); if (pending[m[1]]) { const { chat, msgId } = pending[m[1]]; delete pending[m[1]]; mark(chat, msgId, 'sent'); } } }
   }
 
   // ---------------------------------------------------------------- shared API for Echo (social): subscriptions + signed events
   const ECHO_KINDS = new Set([1414, 1416, 1417, 1418, 31414]);
-  const hooks = { echo: [], reset: [], backup: [], restore: [], sync: [] }, subs = {}, subSeen = new Set();
+  const hooks = { echo: [], reset: [], backup: [], restore: [], sync: [] }, subs = Object.create(null), subSeen = new Set();
   function req(id, filters, onEvent, onEose) { subs[id] = { filters, onEvent, onEose, eose: 0 }; for (const u of relays()) send(u, ['REQ', id, ...filters]); }
   function unreq(id) { if (!subs[id]) return; delete subs[id]; for (const u of relays()) send(u, ['CLOSE', id]); }
   function sign(ev) { return N.finalizeEvent({ created_at: now(), tags: [], content: '', ...ev }, sk); }
@@ -202,7 +205,7 @@ window.HushMsg = function (A) {
         return fileUrl(id); } catch {} }
     return null;
   }
-  const api = { callRemote: (k, j) => call.remote(k, j), togetherNav: u => together.nav(u), avatarHTML: (k, z) => avatarHTML(k, z), hydrate: el => hydrate(el), myProfile: () => profile(), ready: () => loadKey(), gate: (el, then) => gate(el, then), me: () => me, start, req, unreq, sign, broadcast, wrapTo, uploadEncrypted, mediaUrl, shrink,
+  const api = { reset: () => resetAll(), callRemote: (k, j) => call.remote(k, j), togetherNav: u => together.nav(u), avatarHTML: (k, z) => avatarHTML(k, z), hydrate: el => hydrate(el), myProfile: () => profile(), ready: () => loadKey(), gate: (el, then) => gate(el, then), me: () => me, start, req, unreq, sign, broadcast, wrapTo, uploadEncrypted, mediaUrl, shrink,
     onEcho: f => hooks.echo.push(f), onReset: f => hooks.reset.push(f), onBackup: (get, put) => { hooks.backup.push(get); hooks.restore.push(put); }, npub, nameOf, colorOf, initials, contacts, profile, setProfile: p => LS.set('profile', p), status: () => status, okRelays,
     chatList: () => { if (!sk) return []; const c = contacts(); return [...new Set([...Object.keys(chats()), ...Object.keys(c).filter(k => !c[k].blocked && !c[k].request), ...Object.keys(groups())])].filter(k => k && k !== 'self').map(k => ({ key: k, name: chatName(k) })); },
     // Device sync: end-to-end encrypted messages from this ID to itself; every linked device (same ID) receives them.
@@ -217,10 +220,12 @@ window.HushMsg = function (A) {
   const seen = new Set(LS.get('seen', []));
   const typing = {};   // chatKey -> {pk: until}
   function receive(wrap) {
-    if (!wrap || wrap.kind !== 1059 || seen.has(wrap.id)) return; seen.add(wrap.id);
-    if (seen.size % 25 === 0) LS.set('seen', [...seen].slice(-8000));
-    let r; try { if (!N.verifyEvent(wrap)) return; r = N.nip59.unwrapEvent(wrap, sk); } catch { return; }
+    if (!wrap || wrap.kind !== 1059 || seen.has(wrap.id)) return;
+    // Check first, remember after: otherwise one bad relay could send junk under a real message's id and make us ignore the real one.
+    let r; try { if (!N.verifyEvent(wrap)) return; seen.add(wrap.id); if (seen.size % 25 === 0) LS.set('seen', [...seen].slice(-8000)); r = N.nip59.unwrapEvent(wrap, sk); } catch { return; }
     if (!r || !/^[0-9a-f]{64}$/.test(r.pubkey || '') || typeof r.content !== 'string' || !Number.isFinite(r.created_at) || !Array.isArray(r.tags) || r.tags.some(t => !Array.isArray(t) || t.some(x => typeof x !== 'string'))) return;
+    // The inner id is chosen by the sender. It must be the hash of the message, or it could replace someone else's message or post (or carry HTML).
+    r.id = window.HUSH_GAMES._sha(JSON.stringify([0, r.pubkey, r.created_at, r.kind, r.tags, r.content]));
     if (r.created_at > now() + 600) r.created_at = now();   // a date in the future would pin a message to the bottom for ever
     if (ECHO_KINDS.has(r.kind)) { if (!contacts()[r.pubkey]?.blocked) hooks.echo.forEach(f => { try { f(r, 'private'); } catch (e) {} }); return; }   // Echo (private posts)
     if (r.kind === K_SYNC) { if (r.pubkey !== me || now() - r.created_at > 14 * 86400) return; let j; try { j = JSON.parse(r.content); } catch { return; } if (j && j.t === 'read') { const un = LS.get('unread', {}); if (typeof j.k === 'string' && un[j.k]) { const last = (chats()[j.k] || []).filter(m => m.from !== 'me').pop(); if (!last || (last.at || 0) <= (+j.at || 0)) { delete un[j.k]; LS.set('unread', un); A.clearNotif && A.clearNotif(j.k); badge(); if (view.open) repaint(); } } return; }
@@ -309,21 +314,24 @@ window.HushMsg = function (A) {
   // File chunks: ["hush-file", id, index, total, mime, name, size]. The message appears at once and fills in as chunks
   // arrive; chunks are kept in IndexedDB so a transfer survives restarts. Both sides use id "f<fileid>" for replies/reactions.
   async function receiveChunk(key, r, f) {
-    const [, fid, idx, total, mime, name, size] = f; const i = +idx, n = +total;
-    if (!/^[0-9a-f]{16,64}$/.test(fid) || !(n > 0 && n <= 200) || !(i >= 0 && i < n)) return;
-    await idb('chunks', 'readwrite', s => s.put(r.content, fid + ':' + i)).catch(() => {});
+    const [, fid, idx, total, mime, name, size] = f; const i = +idx, n = +total, who = r.pubkey === me ? 'me' : r.pubkey;
+    if (!/^[0-9a-f]{16,64}$/.test(fid) || !Number.isInteger(n) || !(n > 0 && n <= 200) || !Number.isInteger(i) || !(i >= 0 && i < n) || r.content.length > 200000) return;
+    // The sender picks fid. Stored under its own prefix, it can never stand in for a cached profile photo or someone else's file.
+    const own = 'c' + (who === 'me' ? '' : who.slice(0, 16)) + '-' + fid;
+    { const had = (chats()[key] || []).find(x => x.id === 'f' + fid); if (had && (had.from !== who || had.file?.done)) return; }
+    const ck = await SF.sealText(r.content, own + ':' + i); await idb('chunks', 'readwrite', s => s.put(ck, own + ':' + i)).catch(() => {});
     const all = chats(), list = all[key] || (all[key] = []);
-    let m = list.find(x => x.file?.id === fid);
+    let m = list.find(x => x.id === 'f' + fid);
     if (!m) { m = { id: 'f' + fid, from: r.pubkey === me ? 'me' : r.pubkey, text: '', at: r.created_at * 1000, status: 'sent', reply: (r.tags.find(t => t[0] === 'e') || [])[1], once: r.tags.some(t => t[0] === 'hush-once'), ttl: +((r.tags.find(t => t[0] === 'hush-ttl') || [])[1]) || 0,
-      file: { id: fid, mime: String(mime).slice(0, 80), name: String(name).slice(0, 120), size: +size || 0, got: 0, total: n, have: [],
+      file: { id: own, mime: String(mime).slice(0, 80), name: String(name).slice(0, 120), size: +size || 0, got: 0, total: n, have: [],
         kind: ['voice', 'vmsg'].includes((r.tags.find(t => t[0] === 'hush-kind') || [])[1]) ? (r.tags.find(t => t[0] === 'hush-kind') || [])[1] : '', dur: +((r.tags.find(t => t[0] === 'dur') || [])[1]) || 0 } }; list.push(m); }
     if (m.file.done) return;
     m.file.have = [...new Set([...(m.file.have || []), i])]; m.file.got = m.file.have.length;
     if (m.file.got === n) {
-      try { const ps = []; for (let j = 0; j < n; j++) ps.push(await idb('chunks', 'readonly', s => s.get(fid + ':' + j)));
+      try { const ps = []; for (let j = 0; j < n; j++) ps.push(await SF.openText(await idb('chunks', 'readonly', s => s.get(own + ':' + j)), own + ':' + j));
         const bin = atob(ps.join('')); const u8 = new Uint8Array(bin.length); for (let j = 0; j < bin.length; j++) u8[j] = bin.charCodeAt(j);
-        await putFile(fid, new Blob([u8], { type: m.file.mime || 'application/octet-stream' })); m.file.done = true; delete m.file.have;
-        for (let j = 0; j < n; j++) idb('chunks', 'readwrite', s => s.delete(fid + ':' + j)).catch(() => {}); } catch (e) { m.file.error = true; }
+        await putFile(m.file.id, new Blob([u8], { type: m.file.mime || 'application/octet-stream' })); m.file.done = true; delete m.file.have;
+        for (let j = 0; j < n; j++) idb('chunks', 'readwrite', s => s.delete(own + ':' + j)).catch(() => {}); } catch (e) { m.file.error = true; }
       arrived(key, r, list, all, m.file.mime.startsWith('image/') ? 'Photo' : '' + m.file.name);
     } else { all[key] = list; LS.set('chats', all); if (view.open && view.chat === key) repaint(); }
   }
@@ -819,7 +827,7 @@ window.HushMsg = function (A) {
       <p>Chat, share photos and files, and make group chats with other Hush users. Everything is end-to-end encrypted and always sent through <b>Tor</b> — no server ever sees what you say, who you are, or where you are. No phone number, no email, no account.</p>
       <input class=hm-in id=hm-name placeholder="Your name (what friends see)" maxlength=40 style="text-align:center">
       <button class=hm-btn id=hm-go>Start messaging</button><p style="margin:12px 0 0;display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button class="hm-btn ghost" id=hm-link>Link from my other device</button><button class="hm-btn ghost" id=hm-restore>I have a backup</button></p></div>
-      <div class=hm-card><h3>How it stays private</h3><p>Only the people in a chat can read it — photos and files too.</p><p>Every connection goes through Tor — your IP address is never shown to anyone.</p><p>✉️ Each message is sealed in an outer envelope from a throwaway key, so relays can’t tell who sent it.</p><p>Your contacts and chats stay on this device.</p><p style="margin:0">Mic and camera turn on only while you hold the record button. Recordings are made and encrypted on your device, and Hush keeps no copies.</p></div></div></div>`;
+      <div class=hm-card><h3>How it stays private</h3><p>Only the people in a chat can read it — photos and files too.</p><p>Messages, photos and files always go through Tor, so nobody sees your IP address. Calls can’t: they connect directly, unless you use your own relay server.</p><p>✉️ Each message is sealed in an outer envelope from a throwaway key, so relays can’t tell who sent it.</p><p>Your contacts and chats are encrypted on this device, with a key held by your system’s secure store.</p><p style="margin:0">Mic and camera turn on only while you hold the record button. Recordings are made and encrypted on your device, and Hush keeps no copies.</p></div></div></div>`;
     wireCommon();
     view.el.querySelector('#hm-restore').onclick = () => { view.screen = 'restore'; repaint(); };
     view.el.querySelector('#hm-link').onclick = linkJoin;
@@ -1415,6 +1423,15 @@ window.HushMsg = function (A) {
   // ---- Calls: voice and video, end to end. The "ringing" and the connection details travel as encrypted Murmur messages (through Tor);
   // the call audio/video then goes straight between the two devices (WebRTC, encrypted). Because that part can't go through Tor,
   // what it reveals depends on the choice in Connection → Calls: same network only (reveals nothing), your own relay server, or a public helper.
+  /** Calls can't run through Tor. While Tor is in use, say so before a call shows this device's address to the other side. */
+  const callOk = () => !(A.torOn && A.torOn()) || (prefs().callMode === 'turn' && prefs().turn) || confirm('Calls don’t go through Tor. The other person (and any helper server) can see your real IP address.\n\nContinue?');
+  /** "Same network only" must mean that: take every address that isn't a local one out of what we send, and out of what we're told to connect to
+      (otherwise a caller could name a server of theirs and see our real address when this device tries it). */
+  const localAddr = a => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)[\d.]+$/.test(a) || /^(fe[89ab][0-9a-f]:|f[cd][0-9a-f]{2}:)[0-9a-f:]+$/i.test(a) || /^[0-9a-f-]{36}\.local$/i.test(a);
+  const lanSdp = sdp => (prefs().callMode || 'lan') !== 'lan' ? sdp : String(sdp).split(/\r?\n/).filter(l => !/^a=candidate:/i.test(l) || (localAddr(l.split(' ')[4] || '') && / typ host/.test(l)))
+    .filter(l => !/^a=rtcp:/i.test(l)).map(l => l.replace(/^(c=IN IP)[46] \S+/, (x, h) => localAddr(x.split(' ')[2]) ? x : h + '4 0.0.0.0')).join('\r\n');
+  api.lanSdp = lanSdp;
+  const rid = () => hex(crypto.getRandomValues(new Uint8Array(8)));
   const call = (() => {
     let c = null, tick = 0, ringT = 0, ui = null; const done = new Set();   // calls already over (or answered on another device)
     const elsewhere = id => { try { api.syncSend({ t: 'call', id }); } catch {} };
@@ -1456,18 +1473,18 @@ window.HushMsg = function (A) {
     async function start(key, video) {
       if (c || gcall.active()) return A.toast('You’re already in a call'); if (!sk || key === 'self' || isGroup(key)) return;
       if (!window.RTCPeerConnection) return A.toast('Calls aren’t supported on this device');
-      if (!okRelays()) return A.toast('Murmur isn’t connected yet — see Connection');
+      if (!okRelays()) return A.toast('Murmur isn’t connected yet — see Connection'); if (!callOk()) return;
       const st = await media(video); if (!st) return;
-      const id = Math.random().toString(36).slice(2, 10); c = { key, id, video, out: true, state: 'out', local: st };
+      const id = rid(); c = { key, id, video, out: true, state: 'out', local: st };
       const pc = c.pc = newPc(); st.getTracks().forEach(t => pc.addTrack(t, st)); build().querySelector('#cl-l').srcObject = st; paint('Calling…');
       try { await pc.setLocalDescription(await pc.createOffer()); await gather(pc); if (!c || c.pc !== pc) return;
-        sig(key, { t: 'offer', id, v: !!video, sdp: pc.localDescription.sdp }); ringT = setTimeout(() => end('No answer', true), 60000);
+        sig(key, { t: 'offer', id, v: !!video, sdp: lanSdp(pc.localDescription.sdp) }); ringT = setTimeout(() => end('No answer', true), 60000);
         if (mode() === 'lan' && !prefs().callHint) { LS.set('prefs', { ...prefs(), callHint: 1 }); A.toast('Calls work on the same network. For calls over the internet, pick a helper under Connection → Calls'); }
       } catch (e) { end('Couldn’t start the call'); } }
-    async function accept() { if (!c || c.state !== 'in') return; const j = c.offer, st = await media(j.v); if (!st) return end('', true);
+    async function accept() { if (!c || c.state !== 'in') return; if (!callOk()) return end('Declined', true); const j = c.offer, st = await media(j.v); if (!st) return end('', true);
       c.local = st; c.state = 'connecting'; const pc = c.pc = newPc(); st.getTracks().forEach(t => pc.addTrack(t, st)); build().querySelector('#cl-l').srcObject = st; paint('Connecting…');
-      try { await pc.setRemoteDescription({ type: 'offer', sdp: j.sdp }); await pc.setLocalDescription(await pc.createAnswer()); await gather(pc); if (!c || c.pc !== pc) return;
-        sig(c.key, { t: 'answer', id: c.id, sdp: pc.localDescription.sdp }); elsewhere(c.id); clearTimeout(ringT); ringT = setTimeout(() => c && c.state !== 'live' && end('Couldn’t connect', true), 30000);
+      try { await pc.setRemoteDescription({ type: 'offer', sdp: lanSdp(j.sdp) }); await pc.setLocalDescription(await pc.createAnswer()); await gather(pc); if (!c || c.pc !== pc) return;
+        sig(c.key, { t: 'answer', id: c.id, sdp: lanSdp(pc.localDescription.sdp) }); elsewhere(c.id); clearTimeout(ringT); ringT = setTimeout(() => c && c.state !== 'live' && end('Couldn’t connect', true), 30000);
       } catch (e) { end('Couldn’t connect', true); } }
     async function remote(key, j) {
       if (!j || typeof j.id !== 'string' || j.id.length > 20) return;
@@ -1479,7 +1496,7 @@ window.HushMsg = function (A) {
         ringT = setTimeout(() => c && c.state === 'in' && end('', false), 45000); return; }
       if (j.t === 'end') done.add(j.id);
       if (!c || c.id !== j.id || c.key !== key) return;
-      if (j.t === 'answer' && c.state === 'out' && typeof j.sdp === 'string') { c.state = 'connecting'; paint('Connecting…'); const id = c.id; clearTimeout(ringT); ringT = setTimeout(() => c && c.id === id && c.state !== 'live' && end(mode() === 'lan' ? 'Couldn’t connect — for calls over the internet, choose a helper under Connection → Calls' : 'Couldn’t connect', true), 30000); try { await c.pc.setRemoteDescription({ type: 'answer', sdp: j.sdp }); } catch { end('Couldn’t connect', true); } }
+      if (j.t === 'answer' && c.state === 'out' && typeof j.sdp === 'string' && j.sdp.length < 30000) { c.state = 'connecting'; paint('Connecting…'); const id = c.id; clearTimeout(ringT); ringT = setTimeout(() => c && c.id === id && c.state !== 'live' && end(mode() === 'lan' ? 'Couldn’t connect — for calls over the internet, choose a helper under Connection → Calls' : 'Couldn’t connect', true), 30000); try { await c.pc.setRemoteDescription({ type: 'answer', sdp: lanSdp(j.sdp) }); } catch { end('Couldn’t connect', true); } }
       else if (j.t === 'end') end(c.state === 'in' ? '' : 'Call ended');
       else if (j.t === 'busy') end('They’re on another call'); }
     // One of my other devices answered or declined: stop ringing here, without calling it a missed call.
@@ -1529,12 +1546,12 @@ window.HushMsg = function (A) {
     function begin(st) { c.local = st; c.state = 'on'; c.peers = {}; tile('me', me, st, true); tick = setInterval(paint, 1000); paint(); }
     async function start(key, video) {
       if (c || call.active()) return A.toast('You’re already in a call'); const others = members(key); if (!sk || others.length < 2 || others.length > 3) return;
-      if (!window.RTCPeerConnection) return A.toast('Calls aren’t supported on this device'); if (!okRelays()) return A.toast('Murmur isn’t connected yet — see Connection');
+      if (!window.RTCPeerConnection) return A.toast('Calls aren’t supported on this device'); if (!okRelays()) return A.toast('Murmur isn’t connected yet — see Connection'); if (!callOk()) return;
       const st = await media(video); if (!st) return;
-      c = { key, video, id: Math.random().toString(36).slice(2, 10), members: others, from: me }; begin(st);
+      c = { key, video, id: rid(), members: others, from: me }; begin(st);
       for (const pk of others) sig(pk, { t: 'ginv', v: !!video, g: [me, ...others] });
       const id = c.id; c.ringT = setTimeout(() => c && c.id === id && !c.had && end('No answer', true), 45000); }
-    async function accept() { if (!c || c.state !== 'in') return; const id = c.id, st = await media(c.video); if (!c || c.id !== id) return st && st.getTracks().forEach(t => t.stop()); if (!st) return end('', true);
+    async function accept() { if (!c || c.state !== 'in') return; if (!callOk()) return end('', true); const id = c.id, st = await media(c.video); if (!c || c.id !== id) return st && st.getTracks().forEach(t => t.stop()); if (!st) return end('', true);
       clearTimeout(c.ringT); begin(st); elsewhere(id); for (const pk of c.members) sig(pk, { t: 'gjoin' });
       c.ringT = setTimeout(() => c && c.id === id && !c.had && end('Couldn’t connect', true), 30000); }
     function end(why, tell, other) { if (!c) return; const was = c.state, dur = c.t0 ? Math.round((Date.now() - c.t0) / 1000) : 0;
@@ -1555,11 +1572,11 @@ window.HushMsg = function (A) {
       if (j.t === 'gleave') { if (c.state === 'in') { if (pk === c.from) end('', false); return; } drop(pk); if (c.had && !Object.keys(c.peers).length) return end('Call ended'); return paint(); }
       if (c.state !== 'on') return; const id = c.id, same = p => c && c.id === id && c.peers[pk] === p;
       try {
-        if (j.t === 'gjoin') { const p = peer(pk); await p.pc.setLocalDescription(await p.pc.createOffer()); await gather(p.pc); if (same(p)) sig(pk, { t: 'goffer', sdp: p.pc.localDescription.sdp }); }
+        if (j.t === 'gjoin') { const p = peer(pk); await p.pc.setLocalDescription(await p.pc.createOffer()); await gather(p.pc); if (same(p)) sig(pk, { t: 'goffer', sdp: lanSdp(p.pc.localDescription.sdp) }); }
         else if (j.t === 'goffer' && typeof j.sdp === 'string' && j.sdp.length < 30000) {
           const old = c.peers[pk]; if (old && old.pc.signalingState === 'have-local-offer' && me < pk) return;   // we both offered: the lower ID's offer wins
-          const p = peer(pk); await p.pc.setRemoteDescription({ type: 'offer', sdp: j.sdp }); await p.pc.setLocalDescription(await p.pc.createAnswer()); await gather(p.pc); if (same(p)) sig(pk, { t: 'ganswer', sdp: p.pc.localDescription.sdp }); }
-        else if (j.t === 'ganswer' && typeof j.sdp === 'string') { const p = c.peers[pk]; if (p && p.pc.signalingState === 'have-local-offer') await p.pc.setRemoteDescription({ type: 'answer', sdp: j.sdp }); }
+          const p = peer(pk); await p.pc.setRemoteDescription({ type: 'offer', sdp: lanSdp(j.sdp) }); await p.pc.setLocalDescription(await p.pc.createAnswer()); await gather(p.pc); if (same(p)) sig(pk, { t: 'ganswer', sdp: lanSdp(p.pc.localDescription.sdp) }); }
+        else if (j.t === 'ganswer' && typeof j.sdp === 'string' && j.sdp.length < 30000) { const p = c.peers[pk]; if (p && p.pc.signalingState === 'have-local-offer') await p.pc.setRemoteDescription({ type: 'answer', sdp: lanSdp(j.sdp) }); }
       } catch { drop(pk); paint(); } }
     const otherDevice = id => { done.add(id); if (c && c.id === id && c.state === 'in') end('', false, true); };
     return { start, remote, otherDevice, active: () => !!c };
@@ -1677,7 +1694,7 @@ window.HushMsg = function (A) {
         <p style="font-size:12px;margin:10px 0 0">Relays only pass along sealed messages they can’t read. Having several means one going down doesn’t matter.</p></div>
       <div class=hm-card><h3>When Hush is closed</h3>${A.mobile ? '<p>Calls ring while Hush is open or in the background. If you swipe Hush away from your recent apps, or your phone force-stops it, they can’t reach you.</p>' : `<div class=hm-opt style="margin:0"><div><b>Keep running in the tray</b><small>Closing the window keeps Hush near the clock, so calls and messages still arrive. Quit from that icon.</small></div><button class="hm-btn ${p.keepRunning ? '' : 'ghost'}" id=cn-keep>${p.keepRunning ? 'On' : 'Off'}</button></div>`}</div>
       <div class=hm-card><h3>Calls</h3><p>Voice and video calls are end-to-end encrypted. The ringing travels through Tor like messages, but the call itself goes straight between your devices, so it can’t use Tor. Choose what that reveals:</p>
-        ${[['lan', 'Same network only', 'Reveals nothing. Works when you’re both on the same Wi-Fi.'], ['stun', 'Public helper server', 'Works anywhere, but shows your IP address to the person you call and to the helper (Google).'], ['turn', 'My own relay server', 'Works anywhere and hides your IP address from them. You supply a TURN server.']].map(([k, t, d]) => `<div class=hm-opt><div><b>${t}</b><small>${d}</small></div><button class="hm-sw ${(p.callMode || 'lan') === k ? 'on' : ''}" data-cm="${k}" aria-label="${t}"></button></div>`).join('')}
+        ${[['lan', 'Same network only', 'Works when you’re both on the same Wi-Fi. They see only your address inside that network.'], ['stun', 'Public helper server', 'Works anywhere, but shows your IP address to the person you call and to the helper (Google).'], ['turn', 'My own relay server', 'Works anywhere and hides your IP address from them. You supply a TURN server.']].map(([k, t, d]) => `<div class=hm-opt><div><b>${t}</b><small>${d}</small></div><button class="hm-sw ${(p.callMode || 'lan') === k ? 'on' : ''}" data-cm="${k}" aria-label="${t}"></button></div>`).join('')}
         ${(p.callMode || 'lan') === 'turn' ? `<input class=hm-in id=cn-turn value="${esc(p.turn || '')}" placeholder="turns:turn.example.com:5349" style="margin-top:10px"><input class=hm-in id=cn-tu value="${esc(p.turnUser || '')}" placeholder="Username (if needed)"><input class=hm-in id=cn-tp type=password value="${esc(p.turnPass || '')}" placeholder="Password (if needed)"><button class=hm-btn id=cn-ts>Save server</button>` : ''}</div>
       </div></div>`;
     wireCommon(); const q = x => view.el.querySelector(x);
@@ -1753,11 +1770,17 @@ window.HushMsg = function (A) {
     view.el.querySelector('#hm-av').onchange = e => pic(e.target, 512, 512, 'avatar');
     view.el.querySelector('#hm-bn').onchange = e => pic(e.target, 1500, 500, 'banner');
     view.el.querySelector('#hm-card').onclick = () => hushCard();
-    view.el.querySelector('#hm-reset').onclick = async () => { if (!confirm('Delete your Hush ID and all messages, photos and files on this device? This can’t be undone.')) return;
-      for (const k of ['key', 'contacts', 'chats', 'groups', 'unread', 'seen', 'since', 'profile', 'readSent', 'verified', 'games']) localStorage.removeItem('hush.msg.' + k);
-      try { await A.secret.del('murmur-key'); await A.secret.del('murmur-lock'); } catch {} lockCfg = null; try { HUSH_GAMES.reset(); } catch {} hooks.reset.forEach(f => { try { f(); } catch {} });
-      try { (await db()).close(); dbp = null; indexedDB.deleteDatabase('hush-msg'); } catch {}
-      Object.values(conns).forEach(c => c.id && A.inv('msg_ws_close', { id: c.id }).catch(() => {})); sk = null; me = ''; started = false; view.screen = 'welcome'; badge(); repaint(); };
+    view.el.querySelector('#hm-reset').onclick = () => { if (confirm('Delete your Hush ID and all messages, photos and files on this device, and the encrypted copy on the relays? This can’t be undone.')) resetAll(); };
+  }
+  /** Everything Murmur and Echo ever stored here, plus the encrypted copy on the relays. */
+  async function resetAll() {
+    try { await cloud.off(); await new Promise(r => setTimeout(r, 1500)); } catch {}   // blank the relay copy while the key still exists
+    Object.values(conns).forEach(c => c.id && A.inv('msg_ws_close', { id: c.id }).catch(() => {})); sk = null; me = ''; started = false; pq = null; seen.clear(); subSeen.clear(); lockCfg = null;
+    for (const n of ['murmur-key', 'murmur-lock', 'murmur-pq']) try { await A.secret.del(n); } catch {}
+    try { HUSH_GAMES.reset(); } catch {} hooks.reset.forEach(f => { try { f(); } catch {} });
+    if (SF.forget) await SF.forget('hush.msg.'); for (const k of Object.keys(localStorage)) if (k.startsWith('hush.msg.')) localStorage.removeItem(k);
+    try { (await db()).close(); dbp = null; indexedDB.deleteDatabase('hush-msg'); } catch {}
+    view.screen = 'welcome'; badge(); if (view.open) repaint();
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && view.open && view.screen === 'chat') sendRead(view.chat); });
   // Background: once set up, stay connected (through Tor) so messages arrive while you browse.

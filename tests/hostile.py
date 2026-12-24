@@ -76,7 +76,7 @@ with sync_playwright() as p:
     def device(page,name,android):
         ctx=b.new_context(viewport={'width':390,'height':780} if android else {'width':1280,'height':800},has_touch=android,permissions=['microphone','camera'])
         pg=ctx.new_page(); pg.on('pageerror',lambda e:errs.append(name+': '+str(e)+' '+' '.join((e.stack or '').split('\n')[1:3])))
-        pg.add_init_script(MOCK.replace('__AND__','true' if android else 'false')); pg.goto('http://localhost:8799/'+page); pg.wait_for_timeout(900); return pg
+        pg.add_init_script(MOCK.replace('__AND__','true' if android else 'false')); pg.goto('http://localhost:8799/'+page); pg.wait_for_function('()=>typeof HM!=="undefined"'); pg.wait_for_timeout(900); return pg
     X='"\'><b class=pwn>x</b><img class=pwn src=x>'
     SETUP=r"""()=>{const N=NostrTools,me=HM.api.me();window.__atk={sk:N.generateSecretKey(),sk2:N.generateSecretKey()};
       window.__hit=(rumor,sk)=>{sk=sk||__atk.sk;const r=N.nip59.createRumor({content:'',tags:[],created_at:Math.floor(Date.now()/1000),...rumor},sk);const w=N.nip59.createWrap(N.nip59.createSeal(r,sk,me),me);
@@ -144,5 +144,51 @@ with sync_playwright() as p:
             pg.evaluate("()=>{window.confirm=m=>{window.__q.push(m);return true}}")
             imp=base64.urlsafe_b64encode(json.dumps({'s':{'search':'https://evil.test/%s','sec_level':'standard','bangs':'g=https://evil.test/%s','tor_sites':'x','js_allow':'evil.test','theme':'dark'}}).encode()).decode().rstrip('=')
             send('hush://import#'+imp); keys=pg.evaluate("()=>window.__calls.filter(x=>x[0]==='set_setting').map(x=>x[1].key)"); ok('phone: an import link can’t change search or security',keys and all(k=='ui.theme' for k in keys),keys)
+        pg.evaluate(SETUP); atk=pg.evaluate('NostrTools.getPublicKey(__atk.sk)'); atk2=pg.evaluate('NostrTools.getPublicKey(__atk.sk2)'); pg.evaluate("([a,b])=>{const c=JSON.parse(localStorage.getItem('hush.msg.contacts'));for(const k of [a,b])c[k]={name:'n',added:1};localStorage.setItem('hush.msg.contacts',JSON.stringify(c))}",[atk,atk2])
+        # ---- round 2. A sender picks the id inside the envelope: it must not replace another message, or carry markup
+        r=pg.evaluate("""([X,me,a1])=>{const N=NostrTools,raw=(o,sk)=>{const w=N.nip59.createWrap(N.nip59.createSeal({content:'',tags:[['p',me]],created_at:Math.floor(Date.now()/1000),pubkey:N.getPublicKey(sk),...o},sk,me),me);for(let i=1;i<99;i++)__fire({id:i,t:'msg',d:JSON.stringify(['EVENT','hush',w])});return w};
+          const all=()=>Object.values(JSON.parse(localStorage.getItem('hush.msg.chats'))).flat(),posts=()=>JSON.parse(localStorage.getItem('hush.echo.posts')||'{}');
+          const real=__hit({kind:14,content:'genuine words',tags:[['p',me]]}); raw({kind:14,id:real,content:'forged words'},__atk.sk2); raw({kind:14,id:X,content:'markup id'},__atk.sk2); raw({kind:14,id:'__proto__',content:'proto id'},__atk.sk2);
+          const post=__hit({kind:1414,content:'genuine post',tags:[['p',me]]}); raw({kind:1414,id:post,content:'forged post'},__atk.sk2); raw({kind:1414,id:X,content:'markup post'},__atk.sk2);
+          for(const t of ['__proto__','constructor','toString'])for(const k of [1416,1418,1417,7,6,5])__hit({kind:k,content:'0',tags:[['p',me],['e',t]]},__atk.sk);
+          // a dishonest relay sends junk under a real envelope's id first, then the real one
+          const sk=__atk.sk,ru=N.nip59.createRumor({kind:14,content:'must arrive',tags:[['p',me]],created_at:Math.floor(Date.now()/1000)},sk),w=N.nip59.createWrap(N.nip59.createSeal(ru,sk,me),me);
+          for(let i=1;i<99;i++)__fire({id:i,t:'msg',d:JSON.stringify(['EVENT','hush',{...w,content:'junk'}])}); for(let i=1;i<99;i++)__fire({id:i,t:'msg',d:JSON.stringify(['EVENT','hush',w])});
+          const ids=[...all().map(m=>m.id),...Object.keys(posts())];
+          return {genuine:all().find(m=>m.id===real)?.text,arrived:all().some(m=>m.text==='must arrive'),post:posts()[post]?.pk===a1,ids:ids.filter(i=>!/^(f|loc-)?[0-9a-f]{16,64}$/.test(i)),proto:Object.keys(Object.prototype).concat(Object.keys(Object))}}""",[X,me,atk])
+        ok(name+': a forged id can’t replace a message or a post',r['genuine']=='genuine words' and r['post'],r)
+        ok(name+': ids are always plain hashes',not r['ids'],r['ids'][:3]); ok(name+': a like aimed at __proto__ does nothing',not r['proto'],r['proto'])
+        ok(name+': a relay can’t hide a message by sending junk first',r['arrived'])
+        # a file whose id is somebody's cached profile photo
+        v=pg.evaluate("""async me=>{const op=()=>new Promise((r,j)=>{const q=indexedDB.open('hush-msg',1);q.onsuccess=()=>r(q.result);q.onerror=()=>j(q.error)});const d=await op(),id='f0'.repeat(32);
+          await new Promise(r=>{const t=d.transaction('files','readwrite');t.objectStore('files').put(new Blob(['my face']),id);t.oncomplete=r});
+          __hit({kind:14,content:btoa('other face'),tags:[['p',me],['hush-file',id,'0','1','image/png','a.png','9']]});await new Promise(r=>setTimeout(r,900));
+          const g=await new Promise(r=>{const q=d.transaction('files').objectStore('files').get(id);q.onsuccess=()=>r(q.result)});return g instanceof Blob?await g.text():'sealed'}""",me)
+        ok(name+': a sent file can’t replace a stored photo',v=='my face',v)
+        sdp='v=0\r\nc=IN IP4 203.0.113.9\r\na=candidate:1 1 udp 1 192.168.1.5 5000 typ host\r\na=candidate:2 1 udp 1 203.0.113.9 5000 typ srflx raddr 192.168.1.5 rport 5\r\na=candidate:3 1 udp 1 2001:db8::1 5000 typ host\r\na=candidate:4 1 udp 1 evil.test 5000 typ host\r\na=candidate:5 1 udp 1 fe80::1 5000 typ host\r\n'
+        out=pg.evaluate("s=>HM.api.lanSdp(s)",sdp); ok(name+': a same-network call never carries or follows an outside address','192.168.1.5 5000' in out and 'fe80::1' in out and '203.0.113.9' not in out and '2001:' not in out and 'evil.test' not in out,out)
+        # ---- encrypted at rest. SECRET stands for anything private; look for it in the raw storage under every script
+        DISK="""async()=>{let s='';const f=document.createElement('iframe');f.src='blank.html';document.body.append(f);await new Promise(r=>f.onload=r);const L=f.contentWindow.localStorage;for(let i=0;i<L.length;i++)if(L.key(i)!=='t.sec')s+=L.key(i)+'='+L.getItem(L.key(i))+'\\n';f.remove();
+          const td=new TextDecoder('latin1');const walk=async v=>{if(v instanceof Blob)s+=await v.text();else if(v instanceof ArrayBuffer)s+=td.decode(v);else if(ArrayBuffer.isView(v))s+=td.decode(v);else if(v&&typeof v==='object')for(const k in v){s+=k+':';await walk(v[k])}else s+=String(v)+'\\n'};
+          for(const d of await indexedDB.databases()){const x=await new Promise(r=>{const q=indexedDB.open(d.name);q.onsuccess=()=>r(q.result)});for(const st of x.objectStoreNames){const [k,v]=await Promise.all(['getAllKeys','getAll'].map(m=>new Promise(r=>{const q=x.transaction(st).objectStore(st)[m]();q.onsuccess=()=>r(q.result)})));await walk(k);await walk(v)}x.close()}return s}"""
+        pg.evaluate("""async me=>{__hit({kind:14,content:'SECRETwords',tags:[['p',me],['hush-name','SECRETname']]});__hit({kind:14,content:btoa('SECRETphoto'),tags:[['p',me],['hush-file','ad'.repeat(16),'0','1','image/png','SECRETfile.png','9']]});__hit({kind:14,content:btoa('SECRETpart'),tags:[['p',me],['hush-file','ae'.repeat(16),'0','2','image/png','b.png','9']]});
+          localStorage.setItem('hush.notes','SECRETnote');localStorage.setItem('hush.ai.groq','SECRETkey');await new Promise(r=>setTimeout(r,900));await HUSH_SAFE.flush()}""",me)
+        disk=pg.evaluate(DISK); ok(name+': nothing private is readable on disk','SECRET' not in disk and me not in disk.replace('hush.vault',''),[disk[max(0,i-60):i+30] for i in [disk.find('SECRET')]] if 'SECRET' in disk else disk.count(me))
+        ok(name+': encrypted storage is on',pg.evaluate('()=>HUSH_SAFE.on()'))
+        ready=lambda:(pg.wait_for_function('()=>typeof HM!=="undefined"'),pg.wait_for_timeout(900))
+        pg.reload(); ready(); ok(name+': everything is back after a restart',pg.evaluate("()=>localStorage.getItem('hush.notes')==='SECRETnote'&&(localStorage.getItem('hush.msg.chats')||'').includes('SECRETwords')"))
+        got=pg.evaluate("async()=>{const d=await new Promise(r=>{const q=indexedDB.open('hush-msg');q.onsuccess=()=>r(q.result)});const t=d.transaction('files').objectStore('files');const k=await new Promise(r=>{const q=t.getAllKeys();q.onsuccess=()=>r(q.result)});const id=k.find(x=>String(x).includes('ad'.repeat(16)));const v=await new Promise(r=>{const q=d.transaction('files').objectStore('files').get(id);q.onsuccess=()=>r(q.result)});return (await HUSH_SAFE.openBlob(v,id)).text()}")
+        ok(name+': a stored photo opens again',got=='SECRETphoto',got)
+        # moving from an older version: plain values left by it are taken over, then gone
+        pg.evaluate("()=>{const f=document.createElement('iframe');f.src='blank.html';document.body.append(f);return new Promise(r=>f.onload=()=>{f.contentWindow.localStorage.setItem('hush.wall','SECRETold');r()})}"); pg.reload(); ready()
+        ok(name+': data from an older version is moved over',pg.evaluate("()=>localStorage.getItem('hush.wall')")=='SECRETold' and 'SECRET' not in pg.evaluate(DISK))
+        # the key goes missing: never start a new one over the old data
+        k=pg.evaluate("()=>{const s=JSON.parse(localStorage.getItem('t.sec')),k=[s['data-key'],s['data-key-2']];delete s['data-key'];delete s['data-key-2'];localStorage.setItem('t.sec',JSON.stringify(s));return k}"); pg.reload(); pg.wait_for_selector('[role=alertdialog]',timeout=9000)
+        ok(name+': a missing key asks instead of wiping',pg.evaluate("()=>!JSON.parse(localStorage.getItem('t.sec'))['data-key']"))
+        pg.evaluate("k=>{const s=JSON.parse(localStorage.getItem('t.sec'));s['data-key']=k[0];localStorage.setItem('t.sec',JSON.stringify(s))}",k); pg.click('text=Try again'); ready()
+        ok(name+': and opens once the key is back',pg.evaluate("()=>localStorage.getItem('hush.notes')")=='SECRETnote')
+        # delete my ID means all of it
+        pg.evaluate("()=>{window.confirm=()=>true}"); pg.evaluate("()=>HM.api.reset()"); pg.wait_for_timeout(3500)
+        left=pg.evaluate("()=>[...Object.keys(HUSH_SAFE.entries()).filter(k=>/^hush\\.(msg|echo)\\./.test(k)),...Object.keys(JSON.parse(localStorage.getItem('t.sec'))).filter(k=>/^murmur/.test(k))]"); ok(name+': deleting the ID leaves nothing behind',not left,left)
         real=[e for e in errs if 'mock' not in e]; ok(name+': hostile input causes no errors',not real,real[:3])
 srv.kill(); sys.exit(1 if fails else 0)

@@ -6,9 +6,12 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const idb = () => new Promise((res, rej) => { try { const r = indexedDB.open(DB, 1); r.onupgradeneeded = () => r.result.createObjectStore('p', { keyPath: 'url' }); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } });
   const tx = async (mode, f) => { const db = await idb(); return new Promise((res, rej) => { const t = db.transaction('p', mode), s = t.objectStore('p'); let out; try { out = f(s); } catch (e) { rej(e); return; } t.oncomplete = () => { db.close(); res(out && out.result !== undefined ? out.result : out); }; t.onerror = () => { db.close(); rej(t.error); }; }); };
-  const all = () => tx('readonly', s => s.getAll());
-  const put = d => tx('readwrite', s => s.put(d));
-  const del = url => tx('readwrite', s => s.delete(url));
+  const SF = () => { const s = G.HUSH_SAFE; return s && s.on() ? s : null; };
+  const idOf = async url => 's:' + [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url)))].map(b => b.toString(16).padStart(2, '0')).join('');
+  // Encrypted on disk when the secure store is available; pages saved by older versions are converted the first time they are read.
+  const put = async d => { const s = SF(); if (!s) return tx('readwrite', o => o.put(d)); const id = await idOf(d.url), x = await s.sealText(JSON.stringify(d), id); return tx('readwrite', o => { o.delete(d.url); o.put({ url: id, x }); }); };
+  const all = async () => { const s = SF(), out = []; for (const r of await tx('readonly', o => o.getAll())) { if (!r.x) { out.push(r); if (s) await put(r); } else if (s) { try { out.push(JSON.parse(await s.openText(r.x, r.url))); } catch {} } } return out; };
+  const del = async url => { const id = await idOf(url); return tx('readwrite', s => { s.delete(url); s.delete(id); }); };
   const clear = () => tx('readwrite', s => s.clear());
   const STOP = new Set('the a an and or of to in on for with is are was were be it this that as at by from you your i we our they their not but if so do does did have has had can will just about into than then there what which who how when where why'.split(' '));
   const toks = q => String(q).toLowerCase().match(/[\p{L}\p{N}]{2,}/gu)?.filter(w => !STOP.has(w)) || [];

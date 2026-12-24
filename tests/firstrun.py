@@ -73,7 +73,7 @@ with sync_playwright() as p:
     def device(page,name,android):
         ctx=b.new_context(viewport={'width':390,'height':780} if android else {'width':1280,'height':800},has_touch=android,permissions=['microphone','camera'])
         pg=ctx.new_page(); pg.on('pageerror',lambda e:errs.append(name+': '+str(e)+' '+' '.join((e.stack or '').split('\n')[1:3])))
-        pg.add_init_script(MOCK.replace('__AND__','true' if android else 'false')); pg.goto('http://localhost:8798/'+page); pg.wait_for_timeout(900); return pg
+        pg.add_init_script(MOCK.replace('__AND__','true' if android else 'false')); pg.goto('http://localhost:8798/'+page); pg.wait_for_function('()=>typeof HM!=="undefined"'); pg.wait_for_timeout(900); return pg
     for name,page,android in(('pc','index.html',False),('phone','mobile.html',True)):
         pg=device(page,name,android); pg.wait_for_selector('#wl',timeout=8000); shot(pg,'welcome1_'+name)
         vis=lambda q:pg.evaluate("q=>[...document.querySelectorAll(q)].some(e=>e.getClientRects().length>0)",q)

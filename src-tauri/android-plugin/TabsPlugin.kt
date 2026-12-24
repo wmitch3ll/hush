@@ -96,7 +96,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         if (!a.name.matches(Regex("[A-Za-z0-9-]{1,40}"))) { i.reject("bad name"); return }
         try { val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding"); c.init(javax.crypto.Cipher.ENCRYPT_MODE, vaultKey())
             val enc = c.doFinal(a.value.toByteArray(Charsets.UTF_8)); val b = { x: ByteArray -> android.util.Base64.encodeToString(x, android.util.Base64.NO_WRAP) }
-            vault.edit().putString(a.name, b(c.iv) + ":" + b(enc)).apply(); i.resolve() } catch (e: Throwable) { i.reject("Couldn’t store securely: " + e.message) } }
+            if (vault.edit().putString(a.name, b(c.iv) + ":" + b(enc)).commit()) i.resolve() else i.reject("Couldn’t save") } catch (e: Throwable) { i.reject("Couldn’t store securely: " + e.message) } }
     @Command fun secretGet(i: Invoke) { val a = i.parseArgs(SecretArgs::class.java)
         val v = vault.getString(a.name, null); if (v == null) { i.resolve(JSObject().put("value", org.json.JSONObject.NULL)); return }
         try { val (iv, enc) = v.split(":").map { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }

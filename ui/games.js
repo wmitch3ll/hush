@@ -253,6 +253,7 @@
     if (!g || g.key !== key || (from !== g.key && from !== me())) return null;
     const want = (g.rx[from] || 0) + 1;
     if (p.s < want) return null;
+    if (p.s > want + 60) return null;
     (g.buf[from] || (g.buf[from] = {}))[p.s] = { k: p.k, d: p.d };
     let note = '', any = false;
     for (let guard = 0; guard < 400; guard++) {
