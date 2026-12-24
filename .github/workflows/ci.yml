@@ -184,6 +184,7 @@ jobs:
           T=${{ matrix.arch == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
           cargo tauri build --bundles nsis --target $T
           f=$(find target/$T/release/bundle/nsis -name "*.exe" | head -1); echo "built $f"
+          ! grep -aq "remote-debugging-port" target/$T/release/hush.exe || { echo "::error::debugging port in a release build"; exit 1; }
           cp "$f" ../Hush-setup${{ matrix.arch == 'arm64' && '-arm64' || '' }}.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
         with: { name: "installer-${{ matrix.arch }}", path: "Hush-setup*.exe" }

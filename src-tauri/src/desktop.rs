@@ -6,7 +6,11 @@ use std::sync::atomic::Ordering;
 /// Tauri's defaults + videos may start playing without a click (autoplay).
 // UserAgentClientHint off: WebView2 otherwise tells every site it's an embedded "Microsoft Edge WebView2", which makes
 // Google sign-in refuse ("This browser or app may not be secure"); it also cuts a fingerprinting source.
+#[cfg(not(feature = "device-tests"))]
 const WV2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,UserAgentClientHint --enable-features=OverlayScrollbar --autoplay-policy=no-user-gesture-required";
+/// Only for .github/workflows/device-tests.yml: lets the test connect to the pages. Never part of a build that ships.
+#[cfg(feature = "device-tests")]
+const WV2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,UserAgentClientHint --enable-features=OverlayScrollbar --autoplay-policy=no-user-gesture-required --remote-debugging-port=0";
 use std::path::{Path, PathBuf};
 use tauri::{webview::{DownloadEvent, PageLoadEvent, WebviewBuilder}, window::WindowBuilder, AppHandle, Emitter, LogicalPosition,
             LogicalSize, Manager, WebviewUrl, Window};
@@ -790,7 +794,7 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
         Some(port) => builder
             .proxy_url(format!("socks5://127.0.0.1:{port}").parse().map_err(|e: url::ParseError| e.to_string())?)
             .data_directory(app.path().app_data_dir().map_err(|e| e.to_string())?.join("tor-profile"))
-            .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,UserAgentClientHint --enable-features=OverlayScrollbar --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp --lang=en-US --accept-lang=en-US,en --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1\"")
+            .additional_browser_args(&format!("{}{}", "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,UserAgentClientHint --enable-features=OverlayScrollbar --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp --lang=en-US --accept-lang=en-US,en --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1\"", if cfg!(feature = "device-tests") { " --remote-debugging-port=0" } else { "" }))
             .browser_extensions_enabled(false)
             .initialization_script_for_all_frames("(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport','PublicKeyCredential','AuthenticatorResponse'])try{delete window[k];Object.defineProperty(window,k,{value:undefined})}catch(e){}try{Object.defineProperty(Navigator.prototype,'credentials',{get(){return undefined},configurable:false})}catch(e){}})();"),
         None => { let sp = SPACE.lock().clone();

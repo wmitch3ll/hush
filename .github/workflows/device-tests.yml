@@ -16,7 +16,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0   # v2
         with: { workspaces: "src-tauri", key: "win-x64-device", cache-on-failure: true }
       - { name: Filter lists, shell: bash, run: sh tools/fetch-lists.sh }
-      - { name: Build (as shipped), shell: bash, run: cd src-tauri && cargo build --release --features tauri/custom-protocol }
+      - { name: Build (as shipped, plus a debugging port), shell: bash, run: cd src-tauri && cargo build --release --features tauri/custom-protocol,device-tests }
       - run: pip install websockets==15.0.1
       - { name: Attack the real app, run: python tests/device/windows.py src-tauri/target/release/hush.exe }
   android:
@@ -47,9 +47,10 @@ jobs:
           (yes || true) | $B/sdkmanager --install "$I" emulator platform-tools | tail -2
           export ANDROID_AVD_HOME=$HOME/.android/avd; mkdir -p $ANDROID_AVD_HOME; echo no | $B/avdmanager create avd -n t -k "$I" -d pixel_6 --force; $E -list-avds
           export PATH=$ANDROID_HOME/platform-tools:$PATH; echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH; adb start-server
-          nohup $E -avd t -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader_indirect -memory 4096 -cores 4 -tcpdump $PWD/net.pcap > emu.log 2>&1 < /dev/null &
+          sudo apt-get install -y -q tcpdump >/dev/null; sudo sh -c "nohup tcpdump -U -i any -s 400 -w $PWD/net.pcap 'port 53 or port 853' > /dev/null 2>&1 &"
+          nohup $E -avd t -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader_indirect -memory 4096 -cores 4 > emu.log 2>&1 < /dev/null &
           sleep 20; cat emu.log | tail -30; adb devices
           timeout 500 sh -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 5; done' || { tail -40 emu.log; adb devices; exit 1; }
-          sleep 15; timeout 240 adb install -r -g hush-debug.apk
+          adb shell settings put global private_dns_mode off; sleep 15; timeout 240 adb install -r -g hush-debug.apk
       - run: pip install websockets==15.0.1 && python3 tests/device/android.py $PWD/net.pcap
       - { if: failure(), name: Log, run: "adb logcat -d | grep -iE 'hush|rust|AndroidRuntime|chromium' | tail -120; tail -20 emu.log" }

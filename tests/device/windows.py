@@ -2,7 +2,6 @@
 import os,subprocess,sys,time,json,pathlib,uuid
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); from cdp import *
 exe=sys.argv[1]; L,A=os.environ['LOCALAPPDATA'],os.environ['APPDATA']; ID='app.hush.browser'; roots=[pathlib.Path(L)/ID,pathlib.Path(A)/ID]
-env=dict(os.environ,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=0')
 def ports():
     o=[]
     for r in roots:
@@ -17,7 +16,7 @@ def start():
         for f in r.rglob('DevToolsActivePort'):
             try: f.unlink()
             except Exception: pass
-    proc=subprocess.Popen([exe],env=env)
+    proc=subprocess.Popen([exe])
     try: return find(ports,'tauri.localhost',90,"typeof openTab==='function'&&typeof HM!=='undefined'")
     except Exception:
         print('exit code',proc.poll()); print(subprocess.run(['powershell','-c',"Get-CimInstance Win32_Process | ? {$_.Name -match 'hush|webview'} | % { $_.Name + ' ' + $_.CommandLine }"],capture_output=True,text=True).stdout[:6000])
@@ -36,7 +35,7 @@ def disk(*words):
             for w in words:
                 if w.encode() in b or w.encode('utf-16-le') in b: hits.append((str(f)[len(L)-5:],w))
     return hits
-ui=start(); ok('the app starts',True)
+os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']='--remote-debugging-port=9333'; ui=start(); ok('the app starts',True); ok('another program can’t open Hush’s debugging port through the environment',not targets(9333))
 ok('encrypted storage is on',ui.js("HUSH_SAFE.on()"))
 ui.js("""(async()=>{localStorage.setItem('hush.notes','SECRETnote');await HUSH_SAFE.flush();await inv('set_setting',{key:'ui.history',value:'on'});await inv('bookmark_add',{title:'SECRETmark',url:'https://secretmark.example/',folder:''});await inv('history_add',{url:'https://secrethist.example/',title:'SECREThist'})})()"""); time.sleep(3)
 st=[f for r in roots for f in r.rglob('store.json')]; ok('settings and bookmarks file is encrypted',st and st[0].read_bytes()[:5]==b'HUSH1',st)
@@ -87,5 +86,5 @@ try: ui=find(ports,'tauri.localhost',60,"typeof HM!=='undefined'"); ok('clearing
 except Exception as e: ok('clearing browsing data keeps your notes',False,e)
 # key taken away: nothing may be overwritten
 stop(); k=[f for r in roots for f in r.rglob('disk-key.bin')]; b=k[0].read_bytes(); k[0].write_bytes(b[:-9]+b'damaged!!'); st=[f for r in roots for f in r.rglob('store.json')][0]; before=st.read_bytes()
-subprocess.Popen([exe],env=env); time.sleep(20); ok('a damaged key never leads to overwritten data',st.read_bytes()==before); stop(); k[0].write_bytes(b)
+subprocess.Popen([exe]); time.sleep(20); ok('a damaged key never leads to overwritten data',st.read_bytes()==before); stop(); k[0].write_bytes(b)
 print('\n%d failed: %s'%(len(fails),fails)); sys.exit(1 if fails else 0)

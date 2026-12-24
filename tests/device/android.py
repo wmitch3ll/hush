@@ -36,7 +36,7 @@ ui.js("(async()=>{for(const t of [...tabs])if(t.priv)await closeTab(t.id)})()");
 # Tor mode over the real Tor network
 print('starting Tor…',flush=True); t0=time.time()
 try:
-    ui.js("torAsk=async()=>true;1"); ui.js("setTor(true).then(()=>torOn)",_t=240); ui=find(ports,'tauri.localhost',60,"typeof go==='function'"); ok('Tor mode turns on',ui.js('torOn')); note(f'Tor connected in {time.time()-t0:.0f} s')
+    ui.js("setPref('tor_ok','1');1"); ui.js("setTor(true).then(()=>torOn)",_t=240); ui=find(ports,'tauri.localhost',60,"typeof go==='function'"); ok('Tor mode turns on',ui.js('torOn')); note(f'Tor connected in {time.time()-t0:.0f} s')
     tp=visit('https://check.torproject.org/'); find(ports,'check.torproject.org',90,"document.readyState==='complete'").close(); time.sleep(3)
     ok('Tor mode really goes through Tor','Congratulations' in tp.js('document.title+document.body.innerText'),tp.js('document.title')); attack(tp,'Tor tab')
     r=json.loads(tp.js(TOR,_t=60)); print(json.dumps(r),flush=True)

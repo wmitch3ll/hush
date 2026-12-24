@@ -11,6 +11,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 default = ["new-window-api"]
 # Disable if your pinned Tauri lacks WebviewBuilder::on_new_window (then rely on harden.js + on_navigation).
 new-window-api = []
+# Opens a debugging port. For the automated tests on GitHub only; release builds never set it (checked in ci.yml).
+device-tests = []
 
 [dependencies]
 tauri = { version = "2", features = ["unstable", "tray-icon"] }   # "unstable" = multi-webview (tabs as child webviews)
