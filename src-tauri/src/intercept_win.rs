@@ -69,6 +69,33 @@ pub fn install(wv: &tauri::Webview, blocker: Arc<Blocker>) {
     });
 }
 
+/// The browser engine keeps things of its own accord: a list of visited pages, downloads and typed form data, unencrypted. Hush has its own (encrypted) history,
+/// so the engine's copy from last time is wiped the first time each profile is used, and form/password saving is off (the Vault does that).
+/// Tor tabs also refuse every permission (location, camera…) without asking, and report UTC / US English everywhere, web workers included.
+pub fn quiet(wv: &tauri::Webview, tor: bool) {
+    static DONE: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+    let _ = wv.with_webview(move |p| unsafe {
+        let Ok(core) = p.controller().CoreWebView2() else { return };
+        if let Ok(s) = core.Settings().and_then(|s| s.cast::<ICoreWebView2Settings4>()) { let _ = s.SetIsGeneralAutofillEnabled(false); let _ = s.SetIsPasswordAutosaveEnabled(false); }
+        if let Ok(prof) = core.cast::<ICoreWebView2_13>().and_then(|c| c.Profile()) {
+            let mut path = PWSTR::null(); let path = if prof.ProfilePath(&mut path).is_ok() { take_pwstr(path) } else { String::new() };
+            let first = { let mut d = DONE.lock(); if d.contains(&path) { false } else { d.push(path); true } };
+            if first { if let Ok(p2) = prof.cast::<ICoreWebView2Profile2>() {
+                let h = webview2_com::ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(())));
+                let _ = p2.ClearBrowsingData(COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY | COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY | COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL | COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE, &h);
+            } }
+        }
+        if !tor { return; }
+        let deny = webview2_com::PermissionRequestedEventHandler::create(Box::new(|_, args| { if let Some(a) = args { a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?; } Ok(()) }));
+        let mut t = Default::default(); let _ = core.add_PermissionRequested(&deny, &mut t);
+        for (m, a) in [("Emulation.setTimezoneOverride", r#"{"timezoneId":"UTC"}"#), ("Emulation.setLocaleOverride", r#"{"locale":"en-US"}"#)] {
+            let h = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+            let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>(); let (m, a) = (w(m), w(a));
+            let _ = core.CallDevToolsProtocolMethod(windows::core::PCWSTR(m.as_ptr()), windows::core::PCWSTR(a.as_ptr()), &h);
+        }
+    });
+}
+
 /// Browser shortcuts while a web page has focus. WebView2 sends keys to the page, not to the chrome UI, so we catch them
 /// natively (a page can't fake these) and forward them as a `shortcut` event. Keys we don't list go to the page as usual.
 pub fn install_shortcuts(wv: &tauri::Webview) {

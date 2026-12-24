@@ -35,8 +35,8 @@ pub extern "system" fn Java_app_hush_browser_Native_darkJs(
 
 /// Document-start scriptlets (YouTube / anti-adblock fixes) for a new WebView.
 #[no_mangle]
-pub extern "system" fn Java_app_hush_browser_Native_scriptletJs(env: JNIEnv, _c: JClass) -> jni::sys::jstring {
-    let js = std::panic::catch_unwind(crate::scriptlets_init_js).unwrap_or_default();
+pub extern "system" fn Java_app_hush_browser_Native_scriptletJs(env: JNIEnv, _c: JClass, fresh: jboolean) -> jni::sys::jstring {
+    let js = std::panic::catch_unwind(|| crate::scriptlets_init_js(fresh != 0)).unwrap_or_default();
     env.new_string(js).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
@@ -85,4 +85,10 @@ pub extern "system" fn Java_app_hush_browser_Native_splitJs(env: JNIEnv, _c: JCl
 #[no_mangle]
 pub extern "system" fn Java_app_hush_browser_Native_floatJs(env: JNIEnv, _c: JClass) -> jni::sys::jstring {
     env.new_string(include_str!("float.js")).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+/// The key for Hush's own files, from the Android Keystore. Called while the plugin loads, before the app reads its settings. "" = the Keystore didn't answer.
+#[no_mangle]
+pub extern "system" fn Java_app_hush_browser_Native_setDiskKey(mut env: JNIEnv, _c: JClass, key: JString) {
+    let k: String = env.get_string(&key).map(|s| s.into()).unwrap_or_default();
+    *crate::seal::KEY.write() = crate::seal::unhex32(&k).map(crate::seal::Key::Ready).unwrap_or(crate::seal::Key::Error);
 }

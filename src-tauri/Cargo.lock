@@ -2720,6 +2720,7 @@ dependencies = [
  "futures-util",
  "jni",
  "parking_lot",
+ "ring",
  "rmp",
  "rustls",
  "scraper",

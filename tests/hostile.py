@@ -78,6 +78,14 @@ with sync_playwright() as p:
         pg=ctx.new_page(); pg.on('pageerror',lambda e:errs.append(name+': '+str(e)+' '+' '.join((e.stack or '').split('\n')[1:3])))
         pg.add_init_script(MOCK.replace('__AND__','true' if android else 'false')); pg.goto('http://localhost:8799/'+page); pg.wait_for_function('()=>typeof HM!=="undefined"'); pg.wait_for_timeout(900); return pg
     X='"\'><b class=pwn>x</b><img class=pwn src=x>'
+    # What a website can read of the scripts Hush puts into it (dumped by `cargo test dump_page_script` with HUSH_DUMP; a copy is kept here)
+    PJ=os.environ.get('HUSH_DUMP','')
+    if PJ and os.path.exists(PJ):
+        pg=b.new_page(); pg.add_init_script(path=PJ); c0=pg.context.new_cdp_session(pg); c0.send('Page.enable'); pg.goto('http://localhost:8799/mobile.html')
+        got=pg.evaluate("""async()=>{const seen=[];for(const n of ['__HUSH_FP','__HUSH_OFF','__HUSH_TOOLS','__hushOff']){try{seen.push([n,(0,eval)('typeof '+n)])}catch(e){seen.push([n,'error'])}}
+          let all='';for(const w of [window])for(const k of Object.getOwnPropertyNames(w)){try{const v=w[k];all+=k+'='+(typeof v==='function'?Function.prototype.toString.call(v):JSON.stringify(v))+' '}catch(e){}}
+          return [window.__hushFarbled===true,seen.filter(x=>x[1]!=='undefined'),all.includes('my-secret-site')]}""")
+        ok('a website can’t read Hush’s secret or your site list',got==[True,[],False],got); pg.close()
     SETUP=r"""()=>{const N=NostrTools,me=HM.api.me();window.__atk={sk:N.generateSecretKey(),sk2:N.generateSecretKey()};
       window.__hit=(rumor,sk)=>{sk=sk||__atk.sk;const r=N.nip59.createRumor({content:'',tags:[],created_at:Math.floor(Date.now()/1000),...rumor},sk);const w=N.nip59.createWrap(N.nip59.createSeal(r,sk,me),me);
         const d=JSON.stringify(['EVENT','hush',w]);for(let i=1;i<60;i++)window.__fire({id:i,t:'msg',d});return r.id}}"""

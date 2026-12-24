@@ -4,7 +4,8 @@
 // The rest of the interface is loaded only after this is open:  <script src="safe.js" data-then="a.js b.js …">
 window.HUSH_SAFE = (() => {
   const me = document.currentScript, mobile = !!(me && me.dataset.mobile !== undefined), files = ((me && me.dataset.then) || '').split(/\s+/).filter(Boolean);
-  const SENS = /^hush\.(msg|echo|sync)\.|^hush\.(notes|tabnotes|watch|wall|dl|fav|sites|gd\.picks|gd\.rec|gm\.rec|ai\.groq|vault\.in)$|^hush-icons$/;
+  // Everything of Hush's, except the marker keep.js needs in the engine's own storage and the Vault (already encrypted with your master password).
+  const SENS = /^hush[.-](?!keep\.sentinel$|vault$|vault\.(?!in$))/;
   const LS = window.localStorage, P = Storage.prototype, get0 = P.getItem, set0 = P.setItem, del0 = P.removeItem;
   const mem = new Map(), dirty = new Set(), enc = new TextEncoder(), dec = new TextDecoder();
   let key = null, on = false, dbp = null, busy = null, retryT = 0;

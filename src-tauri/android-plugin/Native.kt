@@ -6,7 +6,8 @@ object Native {
     /** Force-dark script for this URL, or "" when dark mode is off for it. */
     external fun darkJs(url: String): String
     /** uBlock Origin scriptlets for YouTube / anti-adblock sites, run at document start. */
-    external fun scriptletJs(): String
+    external fun scriptletJs(fresh: Boolean): String
+    external fun setDiskKey(key: String)
     /** True when Focus mode is on and this page's site is on the focus list. */
     external fun focusBlock(url: String): Boolean
     /** "Always open through Tor" sites. */

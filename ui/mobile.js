@@ -780,7 +780,7 @@ async function drawAbout(){const el=$("#about");let info={build:"?"};try{info=aw
   $("#a-def").onclick=()=>native("askDefault");
   native("isDefault").then(r=>{if(r&&r.default)$("#a-deft").textContent="Hush is your default browser ✓"}).catch(()=>{})}
 
-async function loadState(first){try{state=await inv("get_state");state.settings.ui=state.settings.ui||{};state.site_dark=state.site_dark||{};allow=new Set(state.allow_sites||[])}catch(e){}
+async function loadState(first){try{state=await inv("get_state");if(state.locked&&!window.__lockAsked){window.__lockAsked=1;if(confirm('Hush can’t unlock your settings, bookmarks and history: this device’s secure store didn’t give it the key. They are still here, encrypted, and nothing is being overwritten. Restarting the device often fixes it.\n\nOK = delete them and start fresh. Cancel = keep them and carry on without them for now.')){await inv('store_fresh');state=await inv('get_state')}}state.settings.ui=state.settings.ui||{};state.site_dark=state.site_dark||{};allow=new Set(state.allow_sites||[])}catch(e){}
   applyPrefs();
   if(first&&pref("restore")==="on"&&state.session?.length){tabs=[];state.session.forEach(s=>tabs.push({id:nid++,native:null,url:s.url,title:"",priv:false,ws:wsList().includes(s.ws)?s.ws:curWs(),canBack:false,canFwd:false}));
     const last=inWs().at(-1);if(last){cur=last.id;openNative(last)}else newTab(false,true);toast("Restored "+state.session.length+" tabs")}

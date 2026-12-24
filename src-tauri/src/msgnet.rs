@@ -439,7 +439,7 @@ pub fn secret_set(app: AppHandle, name: String, value: String) -> Result<(), Str
 #[tauri::command]
 pub fn secret_get(app: AppHandle, name: String) -> Result<Option<String>, String> {
     let p = secret_path(&app, &name)?;
-    let Ok(bytes) = std::fs::read(&p) else { return Ok(None) };
+    let bytes = match std::fs::read(&p) { Ok(b) => b, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(e.to_string()) };
     #[cfg(windows)] let bytes = dpapi(&bytes, true)?;
     String::from_utf8(bytes).map(Some).map_err(|e| e.to_string())
 }

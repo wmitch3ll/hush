@@ -777,16 +777,17 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
         // All frames: streaming sites embed other sites' players; the popup guard and the split-screen media helper
         // must run inside those player frames too.
         .initialization_script_for_all_frames(include_str!("harden.js"))
-        .initialization_script(&crate::scriptlets_init_js())
+        // Frames too: a page could otherwise open an empty frame and read there what is hidden from it in the page itself.
+        .initialization_script_for_all_frames(&crate::scriptlets_init_js(private))
         // Tor tabs look identical to every other Tor user (UTC, letterboxing, fonts, hardware).
-        .initialization_script(&format!("var __HUSH_UNIFORM={};{}", if tor.is_some() { "'tor'" } else { "''" }, crate::UNIFORM_JS));
+        .initialization_script_for_all_frames(&format!("var __HUSH_UNIFORM={};{}", if tor.is_some() { "'tor'" } else { "''" }, crate::UNIFORM_JS));
     let builder = match tor {
         Some(port) => builder
             .proxy_url(format!("socks5://127.0.0.1:{port}").parse().map_err(|e: url::ParseError| e.to_string())?)
             .data_directory(app.path().app_data_dir().map_err(|e| e.to_string())?.join("tor-profile"))
-            .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,UserAgentClientHint --enable-features=OverlayScrollbar --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp")
+            .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,UserAgentClientHint --enable-features=OverlayScrollbar --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp --lang=en-US --accept-lang=en-US,en --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1\"")
             .browser_extensions_enabled(false)
-            .initialization_script("(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel'])try{delete window[k];Object.defineProperty(window,k,{value:undefined})}catch(e){}})();"),
+            .initialization_script_for_all_frames("(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel'])try{delete window[k];Object.defineProperty(window,k,{value:undefined})}catch(e){}})();"),
         None => { let sp = SPACE.lock().clone();
             if !sp.is_empty() && !private { builder.data_directory(app.path().app_data_dir().map_err(|e| e.to_string())?.join("spaces").join(sp)).additional_browser_args(WV2_ARGS) }
             else { builder.additional_browser_args(WV2_ARGS) } }
@@ -802,6 +803,7 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
         crate::intercept_win::install(&w, st.blocker.clone());
         crate::intercept_win::install_shortcuts(&w);
         crate::intercept_win::install_extras(&w);
+        crate::intercept_win::quiet(&w, is_tor);
     }
     if peek {
         #[cfg(windows)]

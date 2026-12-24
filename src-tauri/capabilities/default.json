@@ -38,7 +38,7 @@
     "allow-fetch-text",
     "allow-float-close",
     "allow-float-tab",
-    "allow-get-state",
+    "allow-get-state", "allow-store-fresh",
     "allow-get-stats",
     "allow-groq-chat",
     "allow-history-add",

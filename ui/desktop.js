@@ -845,7 +845,7 @@ async function loadStats(){clearTimeout(statsT);try{if(!$('#stats'))return;const
   $('#stats').innerHTML=HX.report(s.week||0)}catch(e){}
   statsT=setTimeout(()=>{if($('#home').style.display!='none')loadStats()},15000)}
 
-async function loadState(first){try{state=await inv('get_state');state.settings.ui=state.settings.ui||{};allow=new Set(state.allow_sites);
+async function loadState(first){try{state=await inv('get_state');if(state.locked&&!window.__lockAsked){window.__lockAsked=1;if(confirm('Hush can’t unlock your settings, bookmarks and history: this device’s secure store didn’t give it the key. They are still here, encrypted, and nothing is being overwritten. Restarting the device often fixes it.\n\nOK = delete them and start fresh. Cancel = keep them and carry on without them for now.')){await inv('store_fresh');state=await inv('get_state')}}state.settings.ui=state.settings.ui||{};allow=new Set(state.allow_sites);
   const box=$('#bms');box.textContent='';
   state.bookmarks.filter(b=>b.folder!='reading').slice(0,12).forEach(b=>{const a=document.createElement('button');a.className='bm';const h=hostOf(b.url).replace(/^www\./,'');
     a.innerHTML='<i></i><span></span>';a.querySelector('i').textContent=h[0]||'•';a.querySelector('i').style.cssText=HX.favStyle(b.url);a.querySelector('span').textContent=b.title||h;a.title=b.url+'\nRight-click to remove';

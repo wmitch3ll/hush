@@ -26,6 +26,13 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Start over with a new key for Hush's own files (the old one can't be read any more).
+#[cfg(target_os = "android")]
+pub fn fresh_key(app: &AppHandle) { let _ = call(app, "freshKey", json!({})); }
+/// Forget scroll positions and video times (Android keeps them per page).
+#[cfg(target_os = "android")]
+pub fn clear_places(app: &AppHandle) { let _ = call(app, "clearPlaces", json!({})); }
+
 #[tauri::command]
 pub async fn open_tab(app: AppHandle, input: String, private: Option<bool>, space: Option<String>) -> Result<String, String> {
     let v = call(&app, "openTab", json!({ "url": resolve_app(&app, &input), "isPrivate": private.unwrap_or(false), "space": space.unwrap_or_default() }))?;

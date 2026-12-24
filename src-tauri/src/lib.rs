@@ -2,6 +2,7 @@
 //! Shared commands (settings, bookmarks, filters, lists, export/import) live here.
 mod blocker;
 mod store;
+mod seal;
 #[cfg(desktop)] mod desktop;
 #[cfg(desktop)] mod extensions;
 #[cfg(mobile)] mod mobile;
@@ -66,24 +67,23 @@ pub const PAGE_JS: &str = include_str!("page.js");
 pub const SCRIPTLETS_JS: &str = include_str!("../lists/scriptlets.js");
 pub const FARBLE_JS: &str = include_str!("farble.js");
 /// Per-session secret for fingerprint randomization: a new value every time Hush starts (like Brave's default).
-static FP_SECRET: LazyLock<String> = LazyLock::new(|| {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-    format!("{:016x}", h.finish())
-});
+static FP_SECRET: LazyLock<String> = LazyLock::new(|| seal::hex(&seal::random32()[..8]));
 /// Document-start script for a new tab: fingerprint protection, then uBlock scriptlets.
 /// Both are skipped on sites the user excluded (shield off, or fingerprint protection off for that site).
-pub fn scriptlets_init_js() -> String {
+///
+/// Everything sits inside { blocks }: at the top level a page could read these names. It could then follow you from site to site by the secret,
+/// or see which sites you switched the shield off for. `fresh`: private and Tor tabs get a secret of their own, so what they look like can't be tied to your normal tabs.
+pub fn scriptlets_init_js(fresh: bool) -> String {
     let off = BLOCKER.get().map(|b| b.allow_sites.read().clone()).unwrap_or_default();
     let p = PAGE_PREFS.read();
     let fp = if p.fp_on {
         let fp_off: Vec<&String> = p.fp_off.iter().chain(off.iter()).collect();
-        format!("const __HUSH_FP={};\n{}\n", json!({ "secret": *FP_SECRET, "off": fp_off }), FARBLE_JS)
+        let secret = if fresh { seal::hex(&seal::random32()[..8]) } else { FP_SECRET.clone() };
+        format!("{{const __HUSH_FP={};\n{}\n}}\n", json!({ "secret": secret, "off": fp_off }), FARBLE_JS)
     } else { String::new() };
     let tools = format!("{{const __HUSH_TOOLS={};\n{}\n}}\n", json!({ "clean": p.clean, "video": p.video, "gestures": p.gestures, "wheel": p.wheel, "quality": p.quality }), include_str!("tools.js"));
     let sec = if p.sec != "standard" { "try{delete window.WebAssembly}catch(e){}\n" } else { "" };
-    format!("{sec}{fp}{tools}window.__hushOff={};\n{}", serde_json::to_string(&off).unwrap_or("[]".into()), SCRIPTLETS_JS)
+    format!("{sec}{fp}{tools}{{const __HUSH_OFF={};\n{}\n}}", serde_json::to_string(&off).unwrap_or("[]".into()), SCRIPTLETS_JS)
 }
 /// What every page gets when it starts loading; readable from JNI threads without the AppHandle.
 #[derive(Default)]
@@ -225,6 +225,11 @@ pub const PAGE_TEXT_JS: &str = "(()=>{const m=document.querySelector('article,ma
 pub const UNIFORM_JS: &str = include_str!("uniform.js");
 #[cfg(test)]
 mod sec_tests { use super::*;
+    #[test] fn dump_page_script() {   // tests/hostile.py loads this in a real page and checks what the page can see
+        BLOCKER.get_or_init(|| Arc::new(Blocker::from_lists(&[], &[]))).allow_sites.write().push("my-secret-site.example".into()); PAGE_PREFS.write().fp_on = true;
+        let js = scriptlets_init_js(false); assert!(js.contains(&*FP_SECRET)); assert!(js.contains("{const __HUSH_FP=") && !js.contains("\nconst __HUSH") && js.contains("\n{const __HUSH_OFF=") && !js.contains("window.__hushOff")); assert!(!scriptlets_init_js(true).contains(&*FP_SECRET));
+        if let Ok(p) = std::env::var("HUSH_DUMP") { std::fs::write(p, js).unwrap(); }
+    }
     #[test] fn security_levels() {
         PAGE_PREFS.write().sec = "safest".into(); PAGE_PREFS.write().js_allow = vec!["example.com".into()];
         assert!(!js_allowed("https://news.site/")); assert!(js_allowed("https://www.example.com/a")); assert!(js_allowed("https://app.example.com/"));
@@ -299,6 +304,7 @@ pub fn rebuild(app: &AppHandle) {
 /// Load persisted data and build the real engine. Called first thing in each platform's setup().
 pub fn init_state(app: &AppHandle) {
     let st = app.state::<AppState>();
+    #[cfg(desktop)] seal::init(app);
     let s = store::load(app);
     *st.blocker.allow_sites.write() = s.allow_sites.clone();
     refresh_page_prefs(&s);
@@ -430,10 +436,14 @@ async fn toggle_shield(app: AppHandle, host: String) {
 }
 #[tauri::command]
 async fn get_state(app: AppHandle) -> Value {
+    let locked = store::LOCKED.load(std::sync::atomic::Ordering::SeqCst);
     let s = app.state::<AppState>().store.lock().clone();
-    json!({ "settings": s.settings, "bookmarks": s.bookmarks, "custom_filters": s.custom_filters.len(), "filters": s.custom_filters, "allow_sites": s.allow_sites,
+    json!({ "locked": locked, "settings": s.settings, "bookmarks": s.bookmarks, "custom_filters": s.custom_filters.len(), "filters": s.custom_filters, "allow_sites": s.allow_sites,
             "site_dark": s.site_dark, "site_boost": s.site_boost, "session": s.session, "platform": if cfg!(mobile) { "mobile" } else { "desktop" } })
 }
+/// Settings, bookmarks and history couldn't be unlocked and the user chose to start over.
+#[tauri::command]
+async fn store_fresh(app: AppHandle) { store::start_fresh(&app); let s = app.state::<AppState>().store.lock().clone(); store::save(&app, &s); }
 #[tauri::command]
 async fn set_setting(app: AppHandle, key: String, value: String) -> Result<(), String> {
     let st = app.state::<AppState>();
@@ -553,7 +563,7 @@ async fn history_list(app: AppHandle, limit: Option<usize>) -> Vec<store::Hist> 
     app.state::<AppState>().history.lock().iter().take(limit.unwrap_or(200).min(3000)).cloned().collect()
 }
 #[tauri::command]
-async fn history_clear(app: AppHandle) { app.state::<AppState>().history.lock().clear(); store::save_history(&app, &[]); }
+async fn history_clear(app: AppHandle) { app.state::<AppState>().history.lock().clear(); store::save_history(&app, &[]); #[cfg(target_os = "android")] mobile::clear_places(&app); }
 /// Address-bar suggestions: bookmarks first, then history. Matches words in the URL or title.
 #[tauri::command]
 async fn suggest(app: AppHandle, q: String) -> Vec<Value> {
@@ -800,7 +810,7 @@ pub fn run() {
     #[cfg(mobile)] let b = b.plugin(tabs_plugin::init());
     #[cfg(desktop)] let b = b
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| desktop::show_main(app)))
-        .invoke_handler(tauri::generate_handler![toggle_shield, get_state, set_setting, bookmark_add, bookmark_remove,
+        .invoke_handler(tauri::generate_handler![toggle_shield, get_state, store_fresh, set_setting, bookmark_add, bookmark_remove,
             add_custom_filter, export_data, import_data, update_lists,
             site_dark, get_stats, history_add, history_list, history_clear, suggest, session_save,
             install_update, check_update, app_info, import_bookmarks, pwned_range, pdf_fetch, fetch_text, feed_get,
@@ -813,7 +823,7 @@ pub fn run() {
             desktop::download_open, desktop::download_reveal, desktop::download_read, desktop::float_tab, desktop::float_close, tor::tor_start, tor::tor_new_identity, tor::tor_state, watch_check, msgnet::msg_ws_open, msgnet::site_icon, msgnet::public_feed, msgnet::scores_get, msgnet::news_get, msgnet::groq_chat, msgnet::msg_ws_send, msgnet::msg_ws_close, msgnet::net_clock, msgnet::blob_put, msgnet::blob_put_b64, msgnet::blob_get, msgnet::blob_del, msgnet::secret_set, msgnet::secret_get, msgnet::secret_del])
         .setup(desktop::setup);
     #[cfg(mobile)] let b = b
-        .invoke_handler(tauri::generate_handler![toggle_shield, get_state, set_setting, bookmark_add, bookmark_remove,
+        .invoke_handler(tauri::generate_handler![toggle_shield, get_state, store_fresh, set_setting, bookmark_add, bookmark_remove,
             add_custom_filter, export_data, import_data, update_lists,
             site_dark, get_stats, history_add, history_list, history_clear, suggest, session_save,
             check_update, app_info, import_bookmarks, pwned_range, pdf_fetch, fetch_text, feed_get,

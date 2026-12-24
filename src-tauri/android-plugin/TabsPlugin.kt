@@ -103,6 +103,17 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding"); c.init(javax.crypto.Cipher.DECRYPT_MODE, vaultKey(), javax.crypto.spec.GCMParameterSpec(128, iv))
             i.resolve(JSObject().put("value", String(c.doFinal(enc), Charsets.UTF_8))) } catch (e: Throwable) { i.reject("Couldn’t read the secure store: " + e.message) } }
     @Command fun secretDel(i: Invoke) { val a = i.parseArgs(SecretArgs::class.java); vault.edit().remove(a.name).apply(); i.resolve() }
+    /** The key Hush's own files (settings, bookmarks, history) are encrypted with; made once, kept under the Keystore key. "" = can't be read right now. */
+    private fun diskKey(): String {
+        fun aes(mode: Int, iv: ByteArray?): javax.crypto.Cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").apply { if (iv == null) init(mode, vaultKey()) else init(mode, vaultKey(), javax.crypto.spec.GCMParameterSpec(128, iv)) }
+        val b64 = { x: ByteArray -> android.util.Base64.encodeToString(x, android.util.Base64.NO_WRAP) }; val un = { x: String -> android.util.Base64.decode(x, android.util.Base64.NO_WRAP) }
+        fun read(): String? { val v = vault.getString("disk-key", null) ?: return null; val (iv, enc) = v.split(":"); return String(aes(javax.crypto.Cipher.DECRYPT_MODE, un(iv)).doFinal(un(enc)), Charsets.UTF_8) }
+        for (n in 0..2) try { read()?.let { return it }
+            val k = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+            val c = aes(javax.crypto.Cipher.ENCRYPT_MODE, null); val enc = c.doFinal(k.toByteArray(Charsets.UTF_8))
+            if (vault.edit().putString("disk-key", b64(c.iv) + ":" + b64(enc)).commit() && read() == k) return k
+        } catch (e: Throwable) { Thread.sleep(120) }
+        return "" }
     /** App lock: fingerprint / face (falls back to the in-app PIN). */
     @Command fun biometric(i: Invoke) { act.runOnUiThread {
         val fa = act as? androidx.fragment.app.FragmentActivity
@@ -157,17 +168,23 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             render(); i.resolve() } }
     // ---------- Where you left off (scroll position + video time per page; stays on this phone, 30 days, newest 180 pages) ----------
     private val posPrefs by lazy { act.getSharedPreferences("hush-pos", Context.MODE_PRIVATE) }
-    private fun posSave(json: String) { try { val o = org.json.JSONObject(json); val k = o.optString("k"); if (k.isEmpty() || k.length > 400) return
+    private fun posSave(json: String) { try { val o = org.json.JSONObject(json); val k = posKey(o.optString("k")) ?: return; o.remove("k")
         val e = posPrefs.edit()
-        if (o.optInt("y") == 0 && o.optInt("vt") == 0) e.remove(k) else e.putString(k, System.currentTimeMillis().toString() + "|" + json)
-        val all = posPrefs.all; if (all.size > 220) all.entries.sortedBy { (it.value as? String)?.substringBefore('|')?.toLongOrNull() ?: 0L }.take(all.size - 180).forEach { e.remove(it.key) }
+        if (o.optInt("y") == 0 && o.optInt("vt") == 0) e.remove(k) else e.putString(k, System.currentTimeMillis().toString() + "|" + o.toString())
+        val all = posPrefs.all.filterKeys { it != "v" }; if (all.size > 220) all.entries.sortedBy { (it.value as? String)?.substringBefore('|')?.toLongOrNull() ?: 0L }.take(all.size - 180).forEach { e.remove(it.key) }
         e.apply() } catch (e: Throwable) {} }
-    private fun posLoad(k: String): String? { val v = posPrefs.getString(k, null) ?: return null
+    /** Pages are filed under a keyed hash, so this list can't be read back as a browsing history. */
+    private val posSalt by lazy { diskKey() }
+    private fun posKey(k: String): String? { if (k.isEmpty() || k.length > 400 || posSalt.isEmpty()) return null
+        val m = javax.crypto.Mac.getInstance("HmacSHA256"); m.init(javax.crypto.spec.SecretKeySpec(posSalt.toByteArray(), "HmacSHA256")); return m.doFinal(("pos:" + k).toByteArray()).take(16).joinToString("") { "%02x".format(it) } }
+    @Command fun freshKey(i: Invoke) { vault.edit().remove("disk-key").commit(); try { Native.setDiskKey(diskKey()) } catch (e: Throwable) {}; i.resolve() }
+    @Command fun clearPlaces(i: Invoke) { posPrefs.edit().clear().putInt("v", 2).apply(); i.resolve() }
+    private fun posLoad(page: String): String? { val v = posPrefs.getString(posKey(page) ?: return null, null) ?: return null
         val ts = v.substringBefore('|').toLongOrNull() ?: return null
-        return if (System.currentTimeMillis() - ts > 30L * 86400_000L) null else v.substringAfter('|') }
+        return if (System.currentTimeMillis() - ts > 30L * 86400_000L) null else org.json.JSONObject(v.substringAfter('|')).put("k", page).toString() }
     /** Privacy report: how many requests were blocked on which site (hostnames and counts only, never from private tabs). Sent to the UI in batches. */
     private val blockPending = HashMap<String, Int>(); private var blockFlush = false
-    private fun countBlock(t: Tab) { if (t.priv) return
+    private fun countBlock(t: Tab) { if (t.priv || torOn) return
         val h = try { Uri.parse(t.page)?.host?.removePrefix("www.") } catch (e: Throwable) { null } ?: return
         synchronized(blockPending) { blockPending[h] = (blockPending[h] ?: 0) + 1; if (blockFlush) return; blockFlush = true }
         act.window.decorView.postDelayed({ val snap = synchronized(blockPending) { blockFlush = false; HashMap(blockPending).also { blockPending.clear() } }
@@ -224,6 +241,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     /** Tor mode: route every tab through Hush's local Tor proxy (whole app), or back to a direct connection. */
     @Command fun torMode(i: Invoke) { val a = i.parseArgs(TorArgs::class.java)
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) { i.reject("This phone's WebView can't use a proxy — update Android System WebView"); return }
+        // Without this, WebRTC (which goes around the proxy) couldn't be switched off in pages.
+        if (a.on && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) { i.reject("This phone's WebView is too old for Tor mode — update Android System WebView"); return }
         val pc = androidx.webkit.ProxyController.getInstance(); val ex = java.util.concurrent.Executor { act.runOnUiThread(it) }
         val done = Runnable { torOn = a.on
             // Recreate open tabs so every page (and its WebRTC removal) uses the new route; nothing is reused across.
@@ -232,7 +251,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             // Older WebViews have no profiles: there, everything has to be cleared (the app carries its own data across, see keep.js).
             if (privateSupported()) wipeProfile(TOR) else { CookieManager.getInstance().removeAllCookies(null); WebStorage.getInstance().deleteAllData() }
             render(); i.resolve(JSObject().put("wiped", !privateSupported())) }
-        if (a.on && a.port in 1..65535) pc.setProxyOverride(androidx.webkit.ProxyConfig.Builder().addProxyRule("socks5://127.0.0.1:" + a.port).build(), ex, done)
+        if (a.on && a.port in 1..65535) pc.setProxyOverride(androidx.webkit.ProxyConfig.Builder().addProxyRule("socks5://127.0.0.1:" + a.port).removeImplicitRules().build(), ex, done)
         else pc.clearProxyOverride(ex, done) }
     private var tts: android.speech.tts.TextToSpeech? = null
     private var ttsQ: List<String> = emptyList(); private var ttsI = 0; private var ttsRate = 1f; private var ttsOn = false
@@ -245,6 +264,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     override fun load(webView: WebView) {
         super.load(webView)
         chrome = webView
+        try { Native.setDiskKey(diskKey()) } catch (e: Throwable) {}   // before the app reads its files
+        if (posPrefs.getInt("v", 1) != 2) posPrefs.edit().clear().putInt("v", 2).apply()   // older versions kept page addresses here in the clear
         // Whatever a private or Tor tab left behind last time, before anything uses those profiles again.
         if (privateSupported()) for (n in listOf(PRIVATE, TOR)) try { ProfileStore.getInstance().deleteProfile(n) } catch (e: Throwable) {}
         leaveHint = { act.runOnUiThread { leaving() } }
@@ -435,8 +456,9 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     private fun make(t: Tab): WebView = TabView(t).also { w ->
         // Private tabs live in a separate, throw-away profile: own cookies, storage and cache, deleted with the last private tab.
         // This must be the first call on the WebView.
-        if (torOn && privateSupported()) try { WebViewCompat.setProfile(w, TOR) } catch (e: Throwable) {}
-        else if (t.priv && privateSupported()) try { WebViewCompat.setProfile(w, PRIVATE) } catch (e: Throwable) {}
+        // If it fails, the page must not open with your normal cookies instead.
+        if (torOn && privateSupported()) try { WebViewCompat.setProfile(w, TOR) } catch (e: Throwable) { t.url = "about:blank"; t.saved = null }
+        else if (t.priv) try { WebViewCompat.setProfile(w, PRIVATE) } catch (e: Throwable) { t.url = "about:blank"; t.saved = null }
         // Spaces with their own sign-ins: each such Space keeps its own cookies and storage in a named profile.
         else if (t.space.isNotEmpty() && privateSupported()) try { WebViewCompat.setProfile(w, "space-" + t.space) } catch (e: Throwable) {}
         // Scroll direction for the bottom toolbar (only direction changes and "near the top" are sent).
@@ -452,16 +474,16 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         w.settings.apply {
             javaScriptEnabled = true; domStorageEnabled = true; mediaPlaybackRequiresUserGesture = false   // videos autoplay
             setSupportMultipleWindows(true); javaScriptCanOpenWindowsAutomatically = false   // popups are dropped in onCreateWindow (not loaded over the page)
-            safeBrowsingEnabled = true; allowFileAccess = false; allowContentAccess = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW; setGeolocationEnabled(!t.priv)
+            safeBrowsingEnabled = !torOn; allowFileAccess = false; allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW; setGeolocationEnabled(!t.priv && !torOn)
             builtInZoomControls = true; displayZoomControls = false
-            if (t.priv) { cacheMode = WebSettings.LOAD_NO_CACHE; saveFormData = false }
+            if (t.priv || torOn) { cacheMode = WebSettings.LOAD_NO_CACHE; saveFormData = false }
         }
         applyPrefs(w)
         cookiesOf(w).setAcceptThirdPartyCookies(w, false)
         // YouTube / anti-adblock fixes must run before the page's own scripts: document-start injection (WebView 88+).
         val earlyScripts = try { WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) } catch (e: Throwable) { false }
-        if (earlyScripts) try { WebViewCompat.addDocumentStartJavaScript(w, Native.scriptletJs(), setOf("*")) } catch (e: Throwable) {}
+        if (earlyScripts) try { WebViewCompat.addDocumentStartJavaScript(w, Native.scriptletJs(t.priv || torOn), setOf("*")) } catch (e: Throwable) {}
         // Popup / click-jack guard (streaming sites): invisible ad layers, new-window ads, script popups.
         if (earlyScripts) try { WebViewCompat.addDocumentStartJavaScript(w, "window.__hushAndroid=1;" + Native.hardenJs(), setOf("*")) } catch (e: Throwable) {}
         if (earlyScripts) setPtr(t, w)
@@ -477,11 +499,11 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             if (earlyScripts) WebViewCompat.addDocumentStartJavaScript(w, AUDIO_JS, setOf("*"))
             // "Where you left off": the page tells the app its scroll position and video time (top page only, never from private tabs).
             // The page's own icon (small PNG): filed under the site that really sent it (never from private tabs).
-            WebViewCompat.addWebMessageListener(w, "hushFav", setOf("*")) { _, msg, _, main, _ -> if (!main || t.priv) return@addWebMessageListener
+            WebViewCompat.addWebMessageListener(w, "hushFav", setOf("*")) { _, msg, _, main, _ -> if (!main || t.priv || torOn) return@addWebMessageListener
                 val d = msg.data ?: return@addWebMessageListener; val n = d.indexOf('\n'); if (n < 1 || d.length > 16000) return@addWebMessageListener
                 val h = d.substring(0, n).removePrefix("www."); val ph = Uri.parse(t.page).host?.removePrefix("www.") ?: return@addWebMessageListener
                 if (h == ph && d.startsWith("data:image/png;base64,", n + 1)) emit("favicon", JSObject().apply { put("host", h); put("data", d.substring(n + 1)) }) }
-            WebViewCompat.addWebMessageListener(w, "hushPos", setOf("*")) { _, msg, _, main, _ -> if (main && !t.priv) msg.data?.let { posSave(it) } }
+            WebViewCompat.addWebMessageListener(w, "hushPos", setOf("*")) { _, msg, _, main, _ -> if (main && !t.priv && !torOn) msg.data?.let { posSave(it) } }
         } catch (e: Throwable) {}
         w.webViewClient = object : WebViewClient() {
             // NEVER call v.url (or any WebView method) here: this runs on a network thread and WebView throws,
@@ -539,7 +561,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                 // Security levels: a typed/opened URL skips shouldOverrideUrlLoading, so fix the JS switch here and reload once.
                 try { val ok = Native.jsAllowed(u); if (v.settings.javaScriptEnabled != ok) { v.settings.javaScriptEnabled = ok; v.stopLoading(); v.loadUrl(u); return } } catch (e: Throwable) {}
                 try { v.evaluateJavascript(Native.cosmeticJs(u), null) } catch (e: Throwable) {}
-                if (!earlyScripts) try { v.evaluateJavascript(Native.scriptletJs(), null) } catch (e: Throwable) {}
+                if (!earlyScripts) try { v.evaluateJavascript(Native.scriptletJs(t.priv || torOn), null) } catch (e: Throwable) {}
                 if (bgPlay) v.evaluateJavascript(BG_PLAY_JS, null)
                 if (!earlyScripts) v.evaluateJavascript(AUDIO_JS, null)
                 emit("tabAudio", JSObject().apply { put("id", t.id); put("audio", false) })
@@ -551,7 +573,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                 try { val d = Native.darkJs(u); if (d.isNotEmpty()) v.evaluateJavascript(d, null) } catch (e: Throwable) {}
                 emitUrl(t, v, "finished")
                 // Back on a page you were on before: put the scroll position and video time back (only if you haven't moved yet).
-                if (!t.priv) v.evaluateJavascript("window.__hushKey&&__hushKey()") { r -> try { val k = org.json.JSONTokener(r).nextValue() as? String
+                if (!t.priv && !torOn) v.evaluateJavascript("window.__hushKey&&__hushKey()") { r -> try { val k = org.json.JSONTokener(r).nextValue() as? String
                     if (!k.isNullOrEmpty()) posLoad(k)?.let { j -> v.evaluateJavascript("window.__hushRestore&&__hushRestore(" + org.json.JSONObject.quote(j) + ")", null) } } catch (e: Throwable) {} }
                 if (splitIds.isNotEmpty() && t.id in panes()) applySplit()
                 barCheck(t, v)
@@ -566,16 +588,17 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             // Camera / microphone: ask once per site (remembered if the user says so); private tabs always deny.
             override fun onPermissionRequest(r: PermissionRequest) { act.runOnUiThread {
                 val kinds = webKinds(r); val host = r.origin.host ?: ""
-                if (kinds.isEmpty() || t.priv) { r.deny(); return@runOnUiThread }
+                if (kinds.isEmpty() || t.priv || torOn) { r.deny(); return@runOnUiThread }
                 val known = kinds.map { saved(host, it) }
                 if (known.all { it == true }) decide(r, true) else if (known.any { it == false }) decide(r, false)
                 else { pendingPerm?.deny(); pendingPerm = r; emit("permission", JSObject().apply { put("host", host); put("kinds", org.json.JSONArray(kinds)) }) } } }
             override fun onPermissionRequestCanceled(r: PermissionRequest) { if (pendingPerm == r) pendingPerm = null }
             override fun onGeolocationPermissionsShowPrompt(origin: String, cb: GeolocationPermissions.Callback) {
                 val host = Uri.parse(origin).host ?: ""
+                if (t.priv || torOn) { cb.invoke(origin, false, false); return }   // your location would undo Tor, even on a site you once allowed
                 when (saved(host, "location")) { true -> { ensureOs(listOf("location")); cb.invoke(origin, true, false) }; false -> cb.invoke(origin, false, false)
                     else -> { pendingGeo = origin to cb; emit("permission", JSObject().apply { put("host", host); put("kinds", org.json.JSONArray(listOf("location"))) }) } } }
-            override fun onReceivedIcon(v: WebView, icon: android.graphics.Bitmap?) { if (icon == null || t.priv) return
+            override fun onReceivedIcon(v: WebView, icon: android.graphics.Bitmap?) { if (icon == null || t.priv || torOn) return
                 try { val b = android.graphics.Bitmap.createScaledBitmap(icon, 48, 48, true); val out = java.io.ByteArrayOutputStream()
                     b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
                     emit("icon", JSObject().apply { put("id", t.id); put("host", Uri.parse(t.url).host ?: ""); put("data", "data:image/png;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)) })
@@ -1007,6 +1030,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         CookieManager.getInstance().removeAllCookies(null); WebStorage.getInstance().deleteAllData()
         // Workspaces with their own sign-ins keep separate cookies and storage: clear those too.
         if (privateSupported()) try { ProfileStore.getInstance().allProfileNames.filter { it.startsWith("space-") || it == PRIVATE || it == TOR }.forEach { wipeProfile(it) } } catch (e: Throwable) {}
+        posPrefs.edit().clear().putInt("v", 2).apply()
         WebViewDatabase.getInstance(act).clearHttpAuthUsernamePassword(); WebViewDatabase.getInstance(act).clearFormData()
         tabs.values.forEach { it.wv?.clearCache(true); it.wv?.clearHistory(); it.wv?.clearFormData() } }; i.resolve() }
     /** Space (device px) the chrome bars take at the top and bottom; tab views sit between them. */
@@ -1118,7 +1142,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             val id = "t" + java.util.UUID.randomUUID().toString().take(8)
             // A preview from a private tab stays private; from a workspace with its own sign-ins, it keeps them.
             val from = active?.let { tabs[it] }
-            val t = Tab(id, u, null, priv = from?.priv ?: false, space = from?.space ?: ""); val w = make(t).also { it.loadUrl(u) }; t.wv = w; peekTab = t
+            val t = Tab(id, u, null, priv = from?.priv ?: false, space = from?.space ?: ""); val w = make(t).also { it.loadUrl(t.url) }; t.wv = w; peekTab = t
             val shade = FrameLayout(act).apply { setBackgroundColor(0x99000000.toInt()); isClickable = true; setOnClickListener { closePeek(true) } }
             val card = android.widget.LinearLayout(act).apply { orientation = android.widget.LinearLayout.VERTICAL
                 background = android.graphics.drawable.GradientDrawable().apply { setColor(0xFF161616.toInt()); cornerRadius = dp(18).toFloat() }

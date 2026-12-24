@@ -23,6 +23,7 @@ parking_lot = "0.12"
 ureq = { version = "2", default-features = false, features = ["tls"] }  # user-triggered list updates only
 zip = { version = "9", default-features = false, features = ["deflate"] }   # desktop extensions (.crx unpack)
 sha2 = "0.10"
+ring = "0.17"   # encrypts Hush's own files; checks extension signatures (already part of the TLS stack)
 base64 = "0.22"
 # Built-in Tor (Arti). rustls (no OpenSSL) + bundled SQLite so it builds the same on Windows and Android.
 arti-client = { version = "0.49", default-features = false, features = ["tokio", "rustls", "compression", "static-sqlite", "onion-service-client"] }
