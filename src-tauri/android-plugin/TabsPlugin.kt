@@ -257,7 +257,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     @Command fun guardOn(i: Invoke) { act.runOnUiThread { if (torOn) guard(true) { ok -> i.resolve(JSObject().put("ok", ok)) } else i.resolve(JSObject().put("ok", false)) } }
     @ActivityCallback fun guardResult(i: Invoke, r: ActivityResult) { i.resolve(JSObject().put("ok", r.resultCode == Activity.RESULT_OK)) }
     private fun guard(on: Boolean, then: (Boolean) -> Unit) {
-        if (!on) { HushGuard.up = false; guardBound?.let { try { act.applicationContext.unbindService(it) } catch (e: Throwable) {} }; guardBound = null; return then(false) }
+        if (!on) { HushGuard.stop(); guardBound?.let { try { act.applicationContext.unbindService(it) } catch (e: Throwable) {} }; guardBound = null; return then(false) }
         if (HushGuard.up) return then(true)
         if (android.net.VpnService.prepare(act) != null) return then(false)
         guardBound?.let { try { act.applicationContext.unbindService(it) } catch (e: Throwable) {} }
@@ -266,6 +266,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         val c = object : android.content.ServiceConnection { override fun onServiceConnected(n: android.content.ComponentName?, b: android.os.IBinder?) {}; override fun onServiceDisconnected(n: android.content.ComponentName?) {} }
         guardBound = c
         if (!act.applicationContext.bindService(Intent(act, HushGuard::class.java), c, Context.BIND_AUTO_CREATE)) tell(false)
+        HushGuard.reopen()
         act.window.decorView.postDelayed({ tell(HushGuard.up) }, 5000) }
     @Command fun torMode(i: Invoke) { val a = i.parseArgs(TorArgs::class.java)
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) { i.reject("This phone's WebView can't use a proxy — update Android System WebView"); return }
