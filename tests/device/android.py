@@ -21,7 +21,7 @@ ui=start(); ok('the app starts',True); ok('encrypted storage is on',ui.js('HUSH_
 ui.js("""(async()=>{localStorage.setItem('hush.notes','SECRETnote');await HUSH_SAFE.flush();await inv('set_setting',{key:'ui.history',value:'on'});await inv('bookmark_add',{title:'SECRETmark',url:'https://secretmark.example/',folder:''});await inv('history_add',{url:'https://secrethist.example/',title:'SECREThist'})})()"""); time.sleep(3)
 f=sh(f"su 0 find /data/data/{P} -name store.json").strip(); ok('settings and bookmarks file is encrypted',sh(f"su 0 head -c 5 '{f}'").startswith('HUSH1'),f)
 h=disk('SECRETnote','SECRETmark','SECREThist','secretmark.example','secrethist.example'); ok('no private text is readable on disk',not h,h)
-ui.js("document.querySelector('#wl')?.remove();1")
+ui.js("document.querySelector('#wl')?.remove();touring=false;syncNative();1")
 # normal page
 def visit(u,want=None): ui.js(f"go({json.dumps(u)})"); return find(ports,want or u,70)
 pg=visit('https://example.com/'); time.sleep(3); a=attack(pg,'normal tab'); note('bridge objects in a page: '+str(a['has'])); note('engine '+pg.js('navigator.userAgent'))
