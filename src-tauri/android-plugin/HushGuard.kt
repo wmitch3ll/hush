@@ -28,6 +28,6 @@ class HushGuard : VpnService() {
         @Volatile var me: HushGuard? = null; @Volatile var up = false
         var ready: ((Boolean) -> Unit)? = null; var lost: (() -> Unit)? = null
         /** Called from the Tor engine for each connection it opens. */
-        @JvmStatic fun protect(fd: Int): Boolean = try { me?.protect(fd) ?: true } catch (e: Throwable) { false }
+        @JvmStatic fun letPast(fd: Int): Boolean = try { me?.protect(fd) ?: true } catch (e: Throwable) { false }
     }
 }

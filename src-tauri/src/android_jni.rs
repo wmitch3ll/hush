@@ -118,5 +118,5 @@ pub extern "system" fn Java_app_hush_browser_Native_guardUp(_e: JNIEnv, _c: JCla
 pub fn protect(fd: i32) {
     let Some((vm, class)) = GUARD.get() else { return }; let Ok(mut env) = vm.attach_current_thread_permanently() else { return };
     let class: &JClass = class.as_obj().into();
-    if env.call_static_method(class, "protect", "(I)Z", &[jni::objects::JValue::Int(fd)]).is_err() { let _ = env.exception_clear(); }
+    if env.call_static_method(class, "letPast", "(I)Z", &[jni::objects::JValue::Int(fd)]).is_err() { let _ = env.exception_clear(); }
 }
