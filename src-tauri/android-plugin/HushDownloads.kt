@@ -24,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Here every redirect is followed by hand: https only, and each address gets only the cookies that belong to it.
  */
 object Downloader {
-    class Job(val id: String, val uri: Uri, val url: String, val name: String, val ua: String, val torPort: Int, val cookies: (String) -> String?) {
+    class Job(val id: String, val uri: Uri, val url: String, val name: String, val ua: String, val torPort: Int, val refuse: (String) -> String?, val cookies: (String) -> String?) {
         @Volatile var cancelled = false; @Volatile var conn: HttpURLConnection? = null; var bytes = 0L; var total = 0L; var etag: String? = null }
     private class Refused(m: String) : Exception(m)
     val jobs = ConcurrentHashMap<String, Job>()
@@ -37,13 +37,13 @@ object Downloader {
         if (s.isEmpty()) return "download"; val dot = s.lastIndexOf('.'); return if (s.length <= 120) s else if (dot > 0 && s.length - dot <= 12) s.take(108) + s.substring(dot) else s.take(120) }
 
     /** state: progress | paused | done | failed | cancelled */
-    fun start(c: Context, url: String, wanted: String, mime: String?, ua: String, torPort: Int, cookies: (String) -> String?, tell: (Job, String, String?) -> Unit): Job {
+    fun start(c: Context, url: String, wanted: String, mime: String?, ua: String, torPort: Int, refuse: (String) -> String?, cookies: (String) -> String?, tell: (Job, String, String?) -> Unit): Job {
         if (Build.VERSION.SDK_INT < 29) throw IllegalStateException("needs Android 10")
         val name = cleanName(wanted)
         val v = ContentValues().apply { put(MediaStore.Downloads.DISPLAY_NAME, name); put(MediaStore.Downloads.IS_PENDING, 1)
             if (!name.contains('.')) mime?.substringBefore(';')?.trim()?.takeIf { it.contains('/') }?.let { put(MediaStore.Downloads.MIME_TYPE, it) } }
         val uri = c.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: throw IOException("could not save the file")
-        val j = Job("m" + ContentUris.parseId(uri), uri, url, name, ua, torPort, cookies); jobs[j.id] = j
+        val j = Job("m" + ContentUris.parseId(uri), uri, url, name, ua, torPort, refuse, cookies); jobs[j.id] = j
         HushDownloads.start(c)
         pool.execute { var end = "failed"; var why: String? = null
             try { fetch(c, j, tell); end = "done" } catch (e: Refused) { why = e.message } catch (e: Throwable) { why = if ((e.message ?: "").contains("ENOSPC")) "not enough storage" else "network error" }
@@ -56,6 +56,7 @@ object Downloader {
     private fun open(j: Job): HttpURLConnection { var u = URL(j.url)
         for (hop in 0..10) {
             if (u.protocol != "https") throw Refused("the site sent it over an unprotected connection")
+            j.refuse(u.toString())?.let { throw Refused(it) }
             // In Tor mode the name goes to Tor unresolved; if Tor is gone the connection fails, it never goes direct.
             val c = (if (j.torPort > 0) u.openConnection(java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", j.torPort))) else u.openConnection()) as HttpURLConnection
             j.conn = c; c.instanceFollowRedirects = false; c.connectTimeout = if (j.torPort > 0) 60_000 else 20_000; c.readTimeout = 60_000; c.useCaches = false

@@ -313,7 +313,17 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             if (privateSupported()) wipeProfile(TOR) else { CookieManager.getInstance().removeAllCookies(null); WebStorage.getInstance().deleteAllData() }
             render(); i.resolve(JSObject().put("wiped", !privateSupported()).put("guarded", guarded)) } }
         if (a.on && a.port in 1..65535) pc.setProxyOverride(androidx.webkit.ProxyConfig.Builder().addProxyRule("socks5://127.0.0.1:" + a.port).removeImplicitRules().build(), ex, done)
-        else pc.clearProxyOverride(ex, done) }
+        else direct(done) }
+    // Sites that may only open through Tor: with Tor mode off, the engine itself sends them to a dead end. Without this it still looks up and connects to such a
+    // site by itself (when a redirect points there, or a page asks for an early connection) before Hush is asked whether the page may open.
+    private var torOnly: List<String> = emptyList()
+    private fun direct(done: Runnable) { val pc = androidx.webkit.ProxyController.getInstance(); val ex = java.util.concurrent.Executor { act.runOnUiThread(it) }
+        if (torOnly.isEmpty() || !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS)) return pc.clearProxyOverride(ex, done)
+        val b = androidx.webkit.ProxyConfig.Builder().addProxyRule("socks5://127.0.0.1:9").setReverseBypassEnabled(true); torOnly.forEach { b.addBypassRule(it); b.addBypassRule("*.$it") }
+        pc.setProxyOverride(b.build(), ex, done) }
+    @InvokeArg class TorOnlyArgs { var sites: String = "" }
+    @Command fun torOnly(i: Invoke) { val l = i.parseArgs(TorOnlyArgs::class.java).sites.split(",").map { it.trim().lowercase() }.filter { Regex("[a-z0-9.-]{3,253}").matches(it) }.take(500)
+        act.runOnUiThread { if (l == torOnly || !WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return@runOnUiThread i.resolve(); torOnly = l; if (torOn) i.resolve() else direct { i.resolve() } } }
     private var tts: android.speech.tts.TextToSpeech? = null
     private var ttsQ: List<String> = emptyList(); private var ttsI = 0; private var ttsRate = 1f; private var ttsOn = false
     private var peekTab: Tab? = null; private var peekBox: FrameLayout? = null
@@ -588,6 +598,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                     // Focus mode: a friendly page instead of the distracting site.
                     try { if (Native.focusBlock(u)) return WebResourceResponse("text/html", "utf-8", 200, "OK", emptyMap(), FOCUS_HTML.byteInputStream()) } catch (e: Throwable) {}
                 }
+                if (!r.isForMainFrame && !torOn && try { Native.torSite(u) } catch (e: Throwable) { false }) return empty   // nor as a part of other pages
                 return try { if (Native.shouldBlock(u, t.page, kindOf(r))) { countBlock(t); empty } else null } catch (e: Throwable) { null }
             }
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
@@ -623,12 +634,14 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                         if (h.startsWith("a-") && h.length < 20 && h.drop(2).all { it in 'a'..'z' }) emit("gesture", JSObject().apply { put("action", h.drop(2)) })
                         else if (h.length in 1..4 && h.all { it in "lrudt" }) emit("gesture", JSObject().apply { put("g", h.uppercase()) }); true }
                     "http" -> { v.loadUrl(r.url.toString().replaceFirst("http://", "https://")); true }  // HTTPS-first
-                    "https" -> { if (r.isForMainFrame && t.page.isNotEmpty() && Uri.parse(t.page).host?.removePrefix("www.") != r.url.host?.removePrefix("www.") && try { Native.shouldBlock(r.url.toString(), t.page, "popup") } catch (e: Throwable) { false }) { emit("popupBlocked", JSObject().apply { put("url", r.url.toString()) }); return true }
+                    "https" -> {
                         // Android doesn't show redirects to shouldInterceptRequest. A redirect to an always-through-Tor, dangerous or focus-blocked site
                         // is stopped here, before anything is sent, and opened afresh so that the checks there apply.
                         if (r.isForMainFrame && r.isRedirect) try { val to = r.url.toString()
                             if ((!torOn && Native.torSite(to)) || Native.danger(to) || Native.focusBlock(to)) { v.loadUrl(to); return true }
-                            t.page = to; if (torOn) Native.torVisit(r.url.host ?: "") } catch (e: Throwable) {}
+                            if (torOn) Native.torVisit(r.url.host ?: "") } catch (e: Throwable) {}
+                        if (r.isForMainFrame && t.page.isNotEmpty() && Uri.parse(t.page).host?.removePrefix("www.") != r.url.host?.removePrefix("www.") && try { Native.shouldBlock(r.url.toString(), t.page, "popup") } catch (e: Throwable) { false }) { emit("popupBlocked", JSObject().apply { put("url", r.url.toString()) }); return true }
+                        if (r.isForMainFrame && r.isRedirect) t.page = r.url.toString()
                         if (r.isForMainFrame) try { val ok = Native.jsAllowed(r.url.toString()); if (v.settings.javaScriptEnabled != ok) v.settings.javaScriptEnabled = ok } catch (e: Throwable) {}; false }
                     "about", "data", "blob" -> false
                     else -> true   // intent:, file:, javascript:, market:, custom app schemes — refused
@@ -860,7 +873,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             if (!url.startsWith("https://")) throw IllegalArgumentException("only https downloads")
             if (Downloader.supported()) {
                 if (Downloader.jobs.size >= 8) throw IllegalArgumentException("too many downloads at once")
-                val j = Downloader.start(act, url, name, mime, ua ?: "", if (torOn) torPort else 0, { u -> jar.getCookie(u) }) { j, state, why ->
+                val j = Downloader.start(act, url, name, mime, ua ?: "", if (torOn) torPort else 0, { u -> if (!torOn && Native.torSite(u)) "This site only opens through Tor" else null }, { u -> jar.getCookie(u) }) { j, state, why ->
                     act.runOnUiThread { emit("download", JSObject().apply { put("id", j.id); put("name", j.name); put("state", state); put("bytes", j.bytes); put("total", j.total); put("priv", quiet); why?.let { put("error", it) } }) } }
                 emit("download", JSObject().apply { put("id", j.id); put("name", name); put("state", "started"); put("url", url); put("mime", mime ?: ""); put("priv", quiet) })
                 return }

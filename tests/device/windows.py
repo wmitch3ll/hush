@@ -61,6 +61,9 @@ pg.js(LINK.replace('NAME','ctl')); time.sleep(5); note('normal tab lookups seen 
 ui.js("window.__asked='';window.confirm=m=>{window.__asked=m;return false};1"); ui.js(f"openTab('https://login.{LISTED}/')"); time.sleep(4); ok('a dangerous site is stopped with a warning',LISTED in (ui.js('window.__asked') or ''),ui.js('window.__asked')); ok('and never contacted',not dns(LISTED))
 ui.js("inv('copy_secret',{text:'pass-phrase-77'})"); clip=lambda:subprocess.run(['powershell','-c','Get-Clipboard'],capture_output=True,text=True).stdout.strip(); ok('a copied password can be pasted',clip()=='pass-phrase-77',clip()); t_clip=time.time()
 fm=subprocess.run(['powershell','-sta','-c',"Add-Type -A System.Windows.Forms;[Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ','"],capture_output=True,text=True).stdout; ok('and is kept out of clipboard history and sync','CanIncludeInClipboardHistory' in fm and 'CanUploadToCloudClipboard' in fm,fm)
+# "always through Tor" must hold for redirects and embedded parts too
+ui.js("setPref('tor_sites','example.net').then(()=>{window.torMove=async()=>{};1})"); ui.js("openTab('https://postman-echo.com/redirect-to?url=https%3A%2F%2Fzzredir.example.net%2F')"); time.sleep(8); ok('always-through-Tor holds after a redirect',not dns('zzredir'))
+p2=find(ports,'https://example.com',60); p2.js("new Image().src='https://zzimage.example.net/x.png';1"); time.sleep(5); ok('nor is such a site contacted as part of another page',not dns('zzimage')); ui.js("setPref('tor_sites','').then(()=>1)")
 # Tor tab, over the real Tor network
 print('starting Tor…',flush=True); t0=time.time()
 try:

@@ -769,9 +769,17 @@ async fn pdf_fetch(url: String, ua: Option<String>, cookie: Option<String>) -> R
     if tor_site(&url) { return Err("this site only opens through Tor".into()); }
     tauri::async_runtime::spawn_blocking(move || -> Result<tauri::ipc::Response, String> {
         use std::io::Read;
-        let mut r = ureq::get(&url).set("User-Agent", ua.as_deref().filter(|u| u.len() < 400).unwrap_or("Mozilla/5.0 Hush")).timeout(std::time::Duration::from_secs(60));
-        if let Some(c) = cookie.as_deref().filter(|c| c.len() < 8192 && !c.contains(['\r', '\n'])) { r = r.set("Cookie", c); }
-        let resp = r.call().map_err(|e| e.to_string())?;
+        // Redirects by hand: https only, never on to an always-through-Tor site, and the cookies stay with the site they belong to.
+        let agent = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(60)).build();
+        let first = url::Url::parse(&url).map_err(|e| e.to_string())?; let mut at = first.clone(); let mut hops = 0;
+        let resp = loop {
+            let mut r = agent.get(at.as_str()).set("User-Agent", ua.as_deref().filter(|u| u.len() < 400).unwrap_or("Mozilla/5.0 Hush"));
+            if at.origin() == first.origin() { if let Some(c) = cookie.as_deref().filter(|c| c.len() < 8192 && !c.contains(['\r', '\n'])) { r = r.set("Cookie", c); } }
+            let r = r.call().map_err(|e| e.to_string())?;
+            if !(300..400).contains(&r.status()) { break r; }
+            at = r.header("location").and_then(|l| at.join(l).ok()).ok_or("bad redirect")?; hops += 1;
+            if hops > 6 || at.scheme() != "https" || tor_site(at.as_str()) { return Err("the link leads somewhere Hush won't follow".into()); }
+        };
         let mut buf = Vec::new(); resp.into_reader().take(120 << 20).read_to_end(&mut buf).map_err(|e| e.to_string())?;
         if !buf.starts_with(b"%PDF") { return Err("not a PDF".to_string()); }
         Ok(tauri::ipc::Response::new(buf))

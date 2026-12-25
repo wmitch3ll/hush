@@ -46,7 +46,8 @@ function applyColor(){const c=pref("color"),v=/^#[0-9a-f]{6}$/i.test(c)?hexHS(c)
              :{"--bg":H(95,.5),"--card":H(99,.6),"--line":H(87,.35),"--ink":H(12,.45),"--mute":H(48,.15),"--acc":H(40,1),"--glow":`hsl(${h} ${s}% 40% / .18)`};
   for(const k in t)r.setProperty(k,t[k])}
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change",applyColor);
-function applyPrefs(){
+let torOnlyWas="";function applyPrefs(){const ts=pref("tor_sites")||"";if(ts!==torOnlyWas){torOnlyWas=ts;native("torOnly",{sites:ts}).catch(()=>{torOnlyWas=""})}
+
   const t=pref("theme");if(t==="system")document.documentElement.removeAttribute("data-theme");else document.documentElement.dataset.theme=t;
   applyColor();try{HX.applyLook()}catch(e){}
   document.body.classList.toggle("bottom",pref("bar_pos")==="bottom");document.body.classList.toggle("tools",pref("toolbar")!=="off");if(pref("toolbar")==="off")toolsHidden=false;

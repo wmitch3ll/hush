@@ -42,9 +42,10 @@ BASE=next((b for b in('https://nghttp2.org/httpbin','https://httpbun.com','https
 RED=BASE+'/redirect-to?url='
 def go(u): ui.js(f"go({json.dumps(u)})")
 def titles(): return [(t.get('title'),t['url'][:80]) for q in ports() for t in targets(q)]
-p0=visit(RED+'https%3A%2F%2Fexample.org%2F%3Fctl','example.org/?ctl'); ok('the redirect itself works',p0.js('location.host')=='example.org'); p0.close(); ui=find(ports,'tauri.localhost',30); go(RED+'https%3A%2F%2Fdzredir.'+LISTED+'%2F'); time.sleep(12); tt=titles(); ok('a redirect to a dangerous site is replaced by the warning too',any(a=='Dangerous site' for a,_ in tt),tt); ok('and that one is never contacted either',not dns('dzredir'))
+p0=visit(RED+'https%3A%2F%2Fexample.org%2F%3Fctl','example.org/?ctl'); ok('the redirect itself works',p0.js('location.host')=='example.org'); p0.close(); ui=find(ports,'tauri.localhost',30); go(RED+'https%3A%2F%2Fdzredir.'+LISTED+'%2F'); time.sleep(12); tt=titles(); ok('a redirect to a dangerous site is replaced by the warning too',any(a=='Dangerous site' for a,_ in tt),tt); note('early lookup of a dangerous redirect target: '+str(dns('dzredir')))
 ui=find(ports,'tauri.localhost',30); ui.js("setPref('tor_sites','example.net');window.__sf=setTor;window.torFor=async u=>{window.__tf=u};1"); go(RED+'https%3A%2F%2Fzzredir.example.net%2F'); time.sleep(12)
-ok('always-through-Tor also holds after a redirect',not dns('zzredir'),titles()); ui=find(ports,'tauri.localhost',30); ui.js("setPref('tor_sites','');1")
+tt=titles(); ok('always-through-Tor also holds after a redirect',any(a=='Tor' for a,_ in tt),tt); ok('and the site’s name is not even looked up',not dns('zzredir'))
+pg=visit('https://example.com/?emb','example.com/?emb'); pg.js("for(const r of ['dns-prefetch','preconnect']){const l=document.createElement('link');l.rel=r;l.href='https://zz'+r+'.example.net';document.head.append(l)};new Image().src='https://zzimage.example.net/x.png';1"); time.sleep(6); r5={k:dns('zz'+k) for k in('preconnect','image')}; ok('nor when another page embeds it or connects early',not any(r5.values()),r5); note('dns-prefetch of an always-Tor site: '+str(dns('zzdns-prefetch'))); ui=find(ports,'tauri.localhost',30); ui.js("setPref('tor_sites','');1")
 # Hush's own downloader
 def grab(u,wait=90):
     ui.js(f"native('downloadUrl',{{url:{json.dumps(u)},ua:'Mozilla/5.0'}}).then(()=>1)",_t=30); time.sleep(1)

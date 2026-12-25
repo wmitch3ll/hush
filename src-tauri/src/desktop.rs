@@ -821,7 +821,7 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
 
     #[cfg(windows)]
     if let Some(w) = app.get_webview(&label) {
-        crate::intercept_win::install(&w, st.blocker.clone());
+        crate::intercept_win::install(&w, st.blocker.clone(), is_tor);
         crate::intercept_win::install_shortcuts(&w);
         crate::intercept_win::install_extras(&w);
         crate::intercept_win::quiet(&w, is_tor);

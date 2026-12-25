@@ -20,7 +20,7 @@ fn kind(c: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
 }
 
 /// Call once per tab webview, right after creation.
-pub fn install(wv: &tauri::Webview, blocker: Arc<Blocker>) {
+pub fn install(wv: &tauri::Webview, blocker: Arc<Blocker>, is_tor: bool) {
     let app = wv.app_handle().clone();
     let label = wv.label().to_string();
     let _ = wv.with_webview(move |p| unsafe {
@@ -45,7 +45,8 @@ pub fn install(wv: &tauri::Webview, blocker: Arc<Blocker>) {
             core2.Source(&mut src)?;
             let src = take_pwstr(src);
             // Blocker::check_request is lock-light (RwLock read); safe on the UI thread.
-            if crate::danger::listed(&uri) || blocker.check_request(&uri, if src.is_empty() { &uri } else { &src }, kind(ctx)) {
+            if crate::danger::listed(&uri) || (!is_tor && crate::tor_site(&uri)) ||   // an always-through-Tor site isn't contacted as part of another page either
+                 blocker.check_request(&uri, if src.is_empty() { &uri } else { &src }, kind(ctx)) {
                 let n = blocker.bump(&label);
                 let _ = app.emit("blocked", serde_json::json!({ "tab": label, "count": n }));
                 let env = core2.cast::<ICoreWebView2_2>()?.Environment()?;
