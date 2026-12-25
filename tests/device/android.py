@@ -36,9 +36,9 @@ ui.js("(async()=>{for(const t of [...tabs])if(t.priv)await closeTab(t.id)})()");
 # Tor mode over the real Tor network
 print('starting Tor…',flush=True); t0=time.time()
 try:
-    ui.js("setPref('tor_ok','1');1"); ui.js("setTor(true).then(()=>torOn)",_t=240); ui=find(ports,'tauri.localhost',60,"typeof go==='function'"); ok('Tor mode turns on',ui.js('torOn')); note(f'Tor connected in {time.time()-t0:.0f} s')
+    ui.js("setPref('tor_ok','1');1"); sh(f'appops set {P} ACTIVATE_VPN allow'); ui.js("setTor(true).then(()=>torOn)",_t=240); ui=find(ports,'tauri.localhost',60,"typeof go==='function'"); ok('Tor mode turns on',ui.js('torOn')); note(f'Tor connected in {time.time()-t0:.0f} s')
     dbg=lambda w: print('dbg',w,ui.js("JSON.stringify({tabs:tabs.map(t=>({n:t.native,u:t.url,p:t.priv,tor:t.tor})),cur,sheet:typeof sheet!=='undefined'?sheet:null,toast:document.querySelector('#toast')?.textContent})"),[t['url'][:80] for q in ports() for t in targets(q)],flush=True)
-    dbg('after Tor on')
+    dbg('after Tor on'); ok('Android’s safety net is up','tun' in sh('ip addr') and 'HushGuard' in sh(f'dumpsys activity services {P}'),sh('ip addr')[-300:])
     try: tp=visit('https://check.torproject.org/')
     except Exception as e:
         ui=find(ports,'tauri.localhost',30); dbg('after go'); print(sh('logcat -d -t 400 | grep -vE "s_gl|EGL|goldfish" | grep -iE "hush|chromium|webview|AndroidRuntime|System.err" | tail -50'),flush=True); raise
@@ -50,8 +50,11 @@ try:
     note('Tor mode, web worker sees: '+json.dumps(r['worker']))
     ok('Tor mode: no WebRTC, WebTransport or passkeys',r['page']['rtc']=='undefined' and r['frame']['rtc']=='undefined' and r['page']['wt']=='undefined' and r['cred']=='undefined' and r['credf']=='undefined',r); ok('Tor mode: location refused although Android allows it',r['geo'].startswith(('refused 1','blocked')),r['geo'])
     tp.js(LINK.replace('NAME','torleak')); time.sleep(7); leak={k:dns('torleak-'+k) for k in('dns-prefetch','preconnect','image')}; print('leak',leak); ok('Tor mode: no site name is looked up outside Tor',not any(leak.values()),leak)
+    # the strongest attack: a fresh engine without any of Hush's page scripts, asked for our address through WebRTC (STUN over UDP)
+    stun="(async()=>{const f=document.createElement('iframe');f.sandbox='allow-scripts allow-same-origin';document.documentElement.append(f);const R=f.contentWindow.RTCPeerConnection||window.RTCPeerConnection;if(!R)return 'no WebRTC';const c=new R({iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun.cloudflare.com:3478'}]});const o=[];c.onicecandidate=e=>e.candidate&&o.push(e.candidate.candidate);c.createDataChannel('x');await c.setLocalDescription(await c.createOffer());await new Promise(r=>setTimeout(r,6000));return o.join('\\n')||'no address found'})()"
+    v=tp.js(stun,_t=40); note('WebRTC in a Tor page: '+str(v)[:200]); ok('Tor mode: WebRTC can’t reveal an address','srflx' not in str(v),v)
     h=disk('torproject'); note('Tor site named on disk while open: '+str(h[:6]))
-    ui.js("setTor(false).then(()=>1)",_t=60); time.sleep(4); stop(); h=[x for x in disk('check.torproject.org')]; ok('nothing from the Tor site is on disk afterwards',not h,h)
+    ui.js("setTor(false).then(()=>1)",_t=60); time.sleep(4); ok('the safety net goes away with Tor mode','tun' not in sh('ip -o link'),sh('ip -o link')[-300:]); q=visit('https://example.com/?after','example.com/?after'); ok('normal browsing works again','Example' in q.js('document.title')); v=q.js(stun,_t=40); note('WebRTC in a normal page: '+str(v)[:300]); stop(); h=[x for x in disk('check.torproject.org')]; ok('nothing from the Tor site is on disk afterwards',not h,h)
 except Exception as e: ok('Tor tests ran',False,e)
 stop(); h=disk(tag); ok('nothing from the private tab is on disk',not h,h)
 ui=start(); r=json.loads(ui.js("(async()=>{const s=await inv('get_state');return JSON.stringify([localStorage.getItem('hush.notes'),s.bookmarks.map(b=>b.title),(await inv('history_list',{})).length,s.locked])})()")); ok('everything opens again after a restart',r[0]=='SECRETnote' and 'SECRETmark' in r[1] and r[2]>0 and not r[3],r)

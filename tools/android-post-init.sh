@@ -9,6 +9,7 @@ cp "$ROOT"/src-tauri/android-plugin/*.kt "$J/"
 grep -q "app.hush.browser" "$A/proguard-rules.pro" 2>/dev/null || cat >> "$A/proguard-rules.pro" <<'RULES'
 -keep class app.hush.browser.Native { *; }
 -keep class app.hush.browser.TabsPlugin { *; }
+-keep class app.hush.browser.HushGuard { *; }
 -keep @app.tauri.annotation.InvokeArg class * { *; }
 -keep @app.tauri.annotation.TauriPlugin class * { *; }
 -keepclassmembers class * { @app.tauri.annotation.Command <methods>; }
@@ -77,6 +78,12 @@ if "HushWidget" not in s:
     </application>""",1)
 if "HushMessages" not in s:
     s=s.replace("</application>","""        <service android:name="app.hush.browser.HushMessages" android:exported="false" android:foregroundServiceType="remoteMessaging" />
+    </application>""",1)
+if "HushGuard" not in s:
+    s=s.replace("</application>","""        <service android:name="app.hush.browser.HushGuard" android:exported="true" android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
+            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false" />
+        </service>
     </application>""",1)
 if "HushPlayback" not in s:
     s=s.replace("</application>","""        <service android:name="app.hush.browser.HushPlayback" android:exported="false" android:foregroundServiceType="mediaPlayback" />

@@ -9,10 +9,11 @@ use std::sync::{Arc, LazyLock};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tor_rtcompat::PreferredRuntime;
+#[cfg(unix)] use crate::tor_net::Rt;
+#[cfg(not(unix))] use tor_rtcompat::PreferredRuntime as Rt;
 
 #[derive(Default)]
-struct Tor { client: Option<Arc<TorClient<PreferredRuntime>>>, port: u16, iso: Option<IsolationToken>, starting: bool }
+struct Tor { client: Option<Arc<TorClient<Rt>>>, port: u16, iso: Option<IsolationToken>, starting: bool }
 static TOR: LazyLock<Mutex<Tor>> = LazyLock::new(Default::default);
 
 fn status(app: &AppHandle, state: &str, msg: &str) {
@@ -67,7 +68,9 @@ async fn start(app: &AppHandle) -> Result<u16, String> {
     // The folders are inside Hush's own app-data folder; skip Arti's Unix-style permission checks (they fail on Android/Windows).
     cb.storage().permissions().dangerously_trust_everyone();
     let cfg = cb.build().map_err(|e| e.to_string())?;
-    let client = TorClient::builder().config(cfg).create_unbootstrapped().map_err(|e| format!("Couldn’t start Tor: {e}"))?;
+    #[cfg(unix)] let builder = TorClient::with_runtime(crate::tor_net::runtime().map_err(|e| e.to_string())?);
+    #[cfg(not(unix))] let builder = TorClient::builder();
+    let client = builder.config(cfg).create_unbootstrapped().map_err(|e| format!("Couldn’t start Tor: {e}"))?;
     let mut progress = client.bootstrap_events();
     let a = app.clone();
     let watch = tauri::async_runtime::spawn(async move {

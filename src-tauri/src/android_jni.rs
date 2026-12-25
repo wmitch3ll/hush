@@ -106,3 +106,17 @@ pub extern "system" fn Java_app_hush_browser_Native_dangerAllow(mut env: JNIEnv,
 pub extern "system" fn Java_app_hush_browser_Native_torVisit(mut env: JNIEnv, _c: JClass, host: JString) {
     let h: String = env.get_string(&host).map(|s| s.into()).unwrap_or_default(); let _ = std::panic::catch_unwind(|| crate::tor::visit(&h));
 }
+/// The class and VM the Tor engine needs to reach HushGuard from its own threads (those can't look up app classes themselves).
+static GUARD: std::sync::OnceLock<(jni::JavaVM, jni::objects::GlobalRef)> = std::sync::OnceLock::new();
+#[no_mangle]
+pub extern "system" fn Java_app_hush_browser_Native_guardInit(env: JNIEnv, _c: JClass, guard: JClass) {
+    if let (Ok(vm), Ok(g)) = (env.get_java_vm(), env.new_global_ref(guard)) { let _ = GUARD.set((vm, g)); }
+}
+/// The guard is up: let the Tor connections that were already open past it.
+#[no_mangle]
+pub extern "system" fn Java_app_hush_browser_Native_guardUp(_e: JNIEnv, _c: JClass) { let _ = std::panic::catch_unwind(crate::tor_net::protect_all); }
+pub fn protect(fd: i32) {
+    let Some((vm, class)) = GUARD.get() else { return }; let Ok(mut env) = vm.attach_current_thread_permanently() else { return };
+    let class: &JClass = class.as_obj().into();
+    if env.call_static_method(class, "protect", "(I)Z", &[jni::objects::JValue::Int(fd)]).is_err() { let _ = env.exception_clear(); }
+}

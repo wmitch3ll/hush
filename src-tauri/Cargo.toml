@@ -39,6 +39,11 @@ webpki-roots = "0.26"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tokio = { version = "1", features = ["net", "io-util", "macros", "rt", "sync", "time"] }
 
+[target.'cfg(unix)'.dependencies]
+# The Tor engine's sockets are made in tor_net.rs (both crates are already part of the Tor engine).
+tokio-util = { version = "0.7", features = ["compat"] }
+async-trait = "0.1"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

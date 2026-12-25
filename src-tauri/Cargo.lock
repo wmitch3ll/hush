@@ -2714,6 +2714,7 @@ version = "0.1.0"
 dependencies = [
  "adblock",
  "arti-client",
+ "async-trait",
  "base64 0.22.1",
  "futures-util",
  "jni",
@@ -2731,6 +2732,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tokio-util",
  "tor-rtcompat",
  "ureq",
  "url",

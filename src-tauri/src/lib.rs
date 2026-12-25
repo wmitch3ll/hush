@@ -4,6 +4,7 @@ mod blocker;
 mod store;
 mod seal;
 mod danger;
+#[cfg(unix)] mod tor_net;
 #[cfg(desktop)] mod desktop;
 #[cfg(desktop)] mod extensions;
 #[cfg(mobile)] mod mobile;

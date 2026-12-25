@@ -248,20 +248,36 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                 render()
                 if (u.host == "drop") emit("float", JSObject().apply { put("a", "moved"); put("x", floatX); put("y", floatY); put("w", floatW) }) } } }
     private var torOn = false
-    private val NO_RTC_JS = "(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport','PublicKeyCredential','AuthenticatorResponse'])try{delete window[k];Object.defineProperty(window,k,{value:undefined})}catch(e){}try{Object.defineProperty(Navigator.prototype,'credentials',{get(){return undefined},configurable:false})}catch(e){}})();"
+    private val NO_RTC_JS = "(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport','PublicKeyCredential','AuthenticatorResponse'])try{delete window[k];Object.defineProperty(window,k,{value:undefined})}catch(e){}const D=['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport'];const st=w=>{try{for(const k of D)if(w[k]!==undefined){delete w[k];Object.defineProperty(w,k,{value:undefined})}for(let i=0;i<w.length;i++)st(w[i])}catch(e){}};const sw=()=>st(window);addEventListener('load',sw,true);new MutationObserver(sw).observe(document,{childList:true,subtree:true});for(const k of ['contentWindow','contentDocument'])try{const d=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,k);Object.defineProperty(HTMLIFrameElement.prototype,k,{...d,get(){sw();return d.get.call(this)}})}catch(e){}try{Object.defineProperty(Navigator.prototype,'credentials',{get(){return undefined},configurable:false})}catch(e){}})();"
     /** Tor mode: route every tab through Hush's local Tor proxy (whole app), or back to a direct connection. */
+    // ---- Tor mode's safety net (HushGuard): Android asks once for permission, because it uses the VPN interface.
+    private var guardBound: android.content.ServiceConnection? = null
+    @Command fun guardAsk(i: Invoke) { act.runOnUiThread { try { val p = android.net.VpnService.prepare(act)
+        if (p == null) i.resolve(JSObject().put("ok", true)) else startActivityForResult(i, p, "guardResult") } catch (e: Throwable) { i.resolve(JSObject().put("ok", false)) } } }
+    @ActivityCallback fun guardResult(i: Invoke, r: ActivityResult) { i.resolve(JSObject().put("ok", r.resultCode == Activity.RESULT_OK)) }
+    private fun guard(on: Boolean, then: (Boolean) -> Unit) {
+        if (!on) { guardBound?.let { try { act.applicationContext.unbindService(it) } catch (e: Throwable) {} }; guardBound = null; return then(false) }
+        if (HushGuard.up) return then(true)
+        if (android.net.VpnService.prepare(act) != null) return then(false)
+        guardBound?.let { try { act.applicationContext.unbindService(it) } catch (e: Throwable) {} }
+        var told = false; val tell = { ok: Boolean -> if (!told) { told = true; then(ok) } }
+        HushGuard.ready = { ok -> act.runOnUiThread { tell(ok) } }
+        val c = object : android.content.ServiceConnection { override fun onServiceConnected(n: android.content.ComponentName?, b: android.os.IBinder?) {}; override fun onServiceDisconnected(n: android.content.ComponentName?) {} }
+        guardBound = c
+        if (!act.applicationContext.bindService(Intent(act, HushGuard::class.java), c, Context.BIND_AUTO_CREATE)) tell(false)
+        act.window.decorView.postDelayed({ tell(HushGuard.up) }, 5000) }
     @Command fun torMode(i: Invoke) { val a = i.parseArgs(TorArgs::class.java)
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) { i.reject("This phone's WebView can't use a proxy — update Android System WebView"); return }
         // Without this, WebRTC (which goes around the proxy) couldn't be switched off in pages.
         if (a.on && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) { i.reject("This phone's WebView is too old for Tor mode — update Android System WebView"); return }
         val pc = androidx.webkit.ProxyController.getInstance(); val ex = java.util.concurrent.Executor { act.runOnUiThread(it) }
-        val done = Runnable { torOn = a.on
+        val done = Runnable { guard(a.on) { guarded -> torOn = a.on
             // Recreate open tabs so every page (and its WebRTC removal) uses the new route; nothing is reused across.
-            tabs.values.forEach { t -> t.wv?.let { w -> (w.parent as? ViewGroup)?.removeView(w); w.destroy() }; t.wv = null }
+            tabs.values.forEach { t -> t.wv?.let { w -> (w.parent as? ViewGroup)?.removeView(w); if (!a.on) w.clearCache(true); w.destroy() }; t.wv = null }
             // Pages opened in Tor mode live in their own throw-away profile, so your normal sign-ins are neither used nor lost.
             // Older WebViews have no profiles: there, everything has to be cleared (the app carries its own data across, see keep.js).
             if (privateSupported()) wipeProfile(TOR) else { CookieManager.getInstance().removeAllCookies(null); WebStorage.getInstance().deleteAllData() }
-            render(); i.resolve(JSObject().put("wiped", !privateSupported())) }
+            render(); i.resolve(JSObject().put("wiped", !privateSupported()).put("guarded", guarded)) } }
         if (a.on && a.port in 1..65535) pc.setProxyOverride(androidx.webkit.ProxyConfig.Builder().addProxyRule("socks5://127.0.0.1:" + a.port).removeImplicitRules().build(), ex, done)
         else pc.clearProxyOverride(ex, done) }
     private var tts: android.speech.tts.TextToSpeech? = null
@@ -275,6 +291,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     override fun load(webView: WebView) {
         super.load(webView)
         chrome = webView
+        try { Native.guardInit(HushGuard::class.java) } catch (e: Throwable) {}
+        HushGuard.lost = { act.runOnUiThread { if (torOn) emit("guardLost", JSObject()) } }
         try { Native.setDiskKey(diskKey()) } catch (e: Throwable) {}   // before the app reads its files
         if (posPrefs.getInt("v", 1) != 2) posPrefs.edit().clear().putInt("v", 2).apply()   // older versions kept page addresses here in the clear
         // Whatever a private or Tor tab left behind last time, before anything uses those profiles again.
@@ -1006,7 +1024,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     @Command fun closeTab(i: Invoke) {
         val id = i.parseArgs(IdArgs::class.java).id
         act.runOnUiThread {
-            tabs.remove(id)?.let { t -> t.box?.let { (it.parent as? ViewGroup)?.removeView(it) }; if (t.priv) t.wv?.clearCache(true); t.wv?.destroy()
+            tabs.remove(id)?.let { t -> t.box?.let { (it.parent as? ViewGroup)?.removeView(it) }; if (t.priv || torOn) t.wv?.clearCache(true); t.wv?.destroy()
                 if (t.priv) dropPrivateProfileIfUnused() }
             if (active == id) active = null
             splitIds.remove(id); if (splitFocus == id) splitFocus = null

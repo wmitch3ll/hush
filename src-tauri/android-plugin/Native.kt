@@ -8,6 +8,8 @@ object Native {
     /** uBlock Origin scriptlets for YouTube / anti-adblock sites, run at document start. */
     external fun scriptletJs(fresh: Boolean): String
     external fun setDiskKey(key: String)
+    external fun guardInit(guard: Class<*>)
+    external fun guardUp()
     external fun danger(url: String): Boolean
     external fun dangerAllow(host: String)
     external fun torVisit(host: String)

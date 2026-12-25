@@ -246,6 +246,7 @@ window.__hushEvent=(name,d)=>{
   // Groq's key page handed over a new key (harden.js): connect the assistant, close that tab, open the assistant.
   if(name==="groqKey"){if(!confirm('Connect the assistant with the Groq key from this page?'))return;toast("Checking your key through Tor…");HX.ai.connectGroq(d.key).then(()=>{const t=tabs.find(x=>x.native===d.id);if(t&&inWs().length>1)closeTab(t.id);toast("✓ "+HX.aiName()+" is ready — powered by Groq");openAssistant()}).catch(e=>toast(String(e&&e.message||e)));return}
   if(name==="card"){const c=cardH[d.id];if(!c)return;const f=d.a==="action"?c.onAction:c.onTap;cardHide(d.id);if(f)f();return}
+  if(name==="guardLost"){toast("Tor mode’s extra protection was switched off (another VPN?). Turn Tor mode off and on again");return}
   if(name==="torNeeded"){const t=tabs.find(x=>x.native===d.id);if(t)t.url=d.url;torFor(d.url);return}
   if(name==="splitFocus"){splitFocusNat=d.id||null;render();return}
   if(name==="splitMenu"){const t=tabs.find(x=>x.native===d.id);if(!t)return;splitMix=!!d.mix;
@@ -417,12 +418,13 @@ gesture($("#np"),{tap:()=>{const t=tabs.find(x=>x.id===bgMedia);if(!t)return;act
   ["Mini player",()=>miniPlayer(t)],["Go to this tab",()=>select(t.id)],["Stop",()=>{native("media",{id:t.native,action:"pause"});bgMedia=null;npDraw()}]])}});
 // First time: say plainly what Tor mode does to sign-ins on this phone (cookies are cleared so sites can't connect the two).
 const torAsk=()=>pref("tor_ok")==="1"?Promise.resolve(true):new Promise(r=>{let done=false;const fin=v=>{if(!done){done=true;$("#scrim").onclick=closeActions;r(v)}};
-  actions("Tor mode hides your address from every site. Websites see you as signed out while it’s on. On some older phones you’ll need to sign in again afterwards too.",[["Turn on Tor mode",()=>{setPref("tor_ok","1");fin(true)}],["Not now",()=>fin(false)]]);$("#scrim").onclick=()=>{closeActions();fin(false)}});
+  actions("Tor mode hides your address from every site. Websites see you as signed out while it’s on. On some older phones you’ll need to sign in again afterwards too. Android will ask about a VPN: Hush uses it only to block anything that would go around Tor. It connects to no server, and another VPN is paused meanwhile.",[["Turn on Tor mode",()=>{setPref("tor_ok","1");fin(true)}],["Not now",()=>fin(false)]]);$("#scrim").onclick=()=>{closeActions();fin(false)}});
 let torBusy=false;
 // A site on your "Always use Tor" list: nothing was requested yet. Turn Tor on, then open it.
 async function torFor(url){if(torBusy||torOn)return;torBusy=true;try{const id=cur;await setTor(true);if(torOn)toast("Opened through Tor — you set this site to always use Tor");else{const t=tabs.find(x=>x.id===id);if(t&&t.native){inv("close_tab",{label:t.native}).catch(()=>{});t.native=null;t.url="";t.title="";syncNative();render()}toast("Not opened — this site only opens through Tor")}}finally{torBusy=false}}
 async function setTor(on){show(null);if(on&&!await torAsk())return;try{
-  if(on){toast("Connecting to Tor… the first time can take ~20 s");const port=await inv("tor_start");await HUSH_KEEP.around(()=>native("torMode",{on:true,port}));tabs.forEach(t=>t.preTor=t.url);toast("Tor mode on — sites can’t see your IP")}
+  if(on){const g=await native("guardAsk").catch(()=>({ok:false}));if(!g.ok&&!confirm("Without this permission a hostile site could still find out your real address or internet provider while Tor mode is on.\n\nTurn on Tor mode anyway?"))return;
+    toast("Connecting to Tor… the first time can take ~20 s");const port=await inv("tor_start");let r=null;await HUSH_KEEP.around(async()=>r=await native("torMode",{on:true,port}));tabs.forEach(t=>t.preTor=t.url);toast(r&&r.guarded?"Tor mode on — everything Hush sends goes through Tor":"Tor mode on, without Android’s extra protection")}
   else{let n=0;for(const t of tabs.filter(x=>x.tor)){n++;if(t.native)await inv("close_tab",{label:t.native}).catch(()=>{});splitSet.delete(t.id);Object.assign(t,{native:null,url:"",title:"",thumb:null,tor:false,canBack:false,canFwd:false})}
     await HUSH_KEEP.around(()=>native("torMode",{on:false}));toast(n?"Tor mode off — pages you opened in Tor were closed":"Tor mode off")}
   torOn=on;document.body.classList.toggle("tor",on);render()}catch(e){toast(String(e))}}
