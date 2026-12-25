@@ -31,10 +31,18 @@ pg.js("window.scrollTo(0,50);1")
 ui.js(f"go('https://login.{LISTED}/')"); dp=find(ports,LISTED,40); time.sleep(2); ok('a dangerous site is replaced by a warning','looks dangerous' in dp.js('document.body.innerText'),dp.js('document.body.innerText')[:200]); ok('and never contacted',not dns(LISTED.split('.')[0]))
 dp.js("setTimeout(()=>{location.href='hush-danger://open'},100);1",tap=False); time.sleep(3); tt=[(t.get('title'),t['url'][:60]) for q in ports() for t in targets(q)]; ok('a script can’t press “Open it anyway”',any(a=='Dangerous site' for a,_ in tt),tt); dp.close(); ui=find(ports,'tauri.localhost',30)
 # a redirect must not get around the checks (Android hides redirects from the place where addresses are checked)
-RED='https://httpbin.org/redirect-to?url='
+import urllib.request,urllib.error
+def redirects(b):
+    class No(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*a): return None
+    try: urllib.request.build_opener(No).open(urllib.request.Request(b+'/redirect-to?url=https%3A%2F%2Fdzredir.'+LISTED+'%2F',headers={'User-Agent':'Mozilla/5.0'}),timeout=20); return False
+    except urllib.error.HTTPError as e: note(f'{b}: {e.code} {e.headers.get("Location")}'); return e.code in(301,302,303,307,308) and LISTED in (e.headers.get('Location') or '')
+    except Exception as e: note(f'{b}: {str(e)[:80]}'); return False
+BASE=next((b for b in('https://nghttp2.org/httpbin','https://httpbun.com','https://postman-echo.com','https://httpbingo.org','https://eu.httpbin.org') if redirects(b)),None); ok('a public redirect service is available for the tests',BASE); BASE=BASE or 'https://httpbin.org'
+RED=BASE+'/redirect-to?url='
 def go(u): ui.js(f"go({json.dumps(u)})")
 def titles(): return [(t.get('title'),t['url'][:80]) for q in ports() for t in targets(q)]
-go(RED+'https%3A%2F%2Fdzredir.'+LISTED+'%2F'); time.sleep(12); tt=titles(); ok('a redirect to a dangerous site is replaced by the warning too',any(a=='Dangerous site' for a,_ in tt),tt); ok('and that one is never contacted either',not dns('dzredir'))
+p0=visit(RED+'https%3A%2F%2Fexample.org%2F%3Fctl','example.org/?ctl'); ok('the redirect itself works',p0.js('location.host')=='example.org'); p0.close(); ui=find(ports,'tauri.localhost',30); go(RED+'https%3A%2F%2Fdzredir.'+LISTED+'%2F'); time.sleep(12); tt=titles(); ok('a redirect to a dangerous site is replaced by the warning too',any(a=='Dangerous site' for a,_ in tt),tt); ok('and that one is never contacted either',not dns('dzredir'))
 ui=find(ports,'tauri.localhost',30); ui.js("setPref('tor_sites','example.net');window.__sf=setTor;window.torFor=async u=>{window.__tf=u};1"); go(RED+'https%3A%2F%2Fzzredir.example.net%2F'); time.sleep(12)
 ok('always-through-Tor also holds after a redirect',not dns('zzredir'),titles()); ui=find(ports,'tauri.localhost',30); ui.js("setPref('tor_sites','');1")
 # Hush's own downloader
@@ -45,10 +53,10 @@ def grab(u,wait=90):
         if d and d['state'] in('done','failed'): break
         time.sleep(1)
     f=sh("ls -t /sdcard/Download | head -1").strip(); return d,sh(f"cat '/sdcard/Download/{f}'")
-visit('https://httpbin.org/cookies/set?hushc=SECRETC','httpbin.org/cookies'); time.sleep(2); ui=find(ports,'tauri.localhost',30)
-d,b=grab('https://httpbin.org/cookies'); ok('a download works and is signed in on its own site',d and d['state']=='done' and 'SECRETC' in b,(d,b[:300]))
-d,b=grab(RED+'https%3A%2F%2Fpostman-echo.com%2Fget'); ok('a redirected download does not take the cookies along',d and d['state']=='done' and 'postman-echo' in b and 'SECRETC' not in b,(d,b[:400]))
-d,b=grab('https://httpbin.org/redirect-to?url=http%3A%2F%2Fexample.com%2F'); ok('a download refuses an unprotected redirect',d and d['state']=='failed',d)
+visit(BASE+'/cookies/set?hushc=SECRETC',BASE.split('//')[1]+'/cookies'); time.sleep(2); ui=find(ports,'tauri.localhost',30)
+d,b=grab(BASE+'/cookies'); ok('a download works and is signed in on its own site',d and d['state']=='done' and 'SECRETC' in b,(d,b[:300]))
+d,b=grab(RED+'https%3A%2F%2Fhttpbin.org%2Fget'); ok('a redirected download does not take the cookies along',d and d['state']=='done' and 'httpbin.org' in b and 'SECRETC' not in b,(d,b[:400]))
+d,b=grab(RED+'http%3A%2F%2Fexample.com%2F'); ok('a download refuses an unprotected redirect',d and d['state']=='failed' and 'unprotected' in d.get('error',''),d)
 n=int(sh('ls /sdcard/Download | wc -l').strip() or 0)
 # private tab
 tag='PRIV'+uuid.uuid4().hex[:8]; ui.js("newTab(true);1",_t=20); pv=visit(f'https://example.org/?{tag}',tag); time.sleep(2); attack(pv,'private tab'); pv.js(f"localStorage.setItem('x','{tag}s');document.cookie='c={tag}c;max-age=99999';1"); time.sleep(2)

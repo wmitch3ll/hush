@@ -22,7 +22,7 @@ try:
     pg.evaluate("""HXVUI.open(document.getElementById('r'),{host:'github.com',readForm:async()=>JSON.stringify({has:true,host:'github.com',user:'me',pass:'S3cret!pass'}),fill:i=>window.__f=i,copy:s=>window.__c=s,toast:m=>0,range:async p=>'',bookmarks:async i=>i.length,close(){}})""")
     pg.fill('#pw', 'correct horse battery'); pg.fill('#pw2', 'correct horse battery'); pg.click('#go'); pg.wait_for_selector('#q')
     pg.click('[data-save]'); pg.wait_for_selector('.it'); ok(pg.evaluate('HXV.all().length') == 1, 'vault: saved login from page form')
-    pj=open('src-tauri/src/page.js').read(); q=pg.context.new_page(); q.route('**/*',lambda r:r.fulfill(content_type='text/html',body='<form><input name=u><input type=password name=p></form>')); q.goto('https://evil.example/')
+    pj=open('src-tauri/src/page.js').read(); q=pg.context.browser.new_page(); q.route('**/*',lambda r:r.fulfill(content_type='text/html',body='<form><input name=u><input type=password name=p></form>')); q.goto('https://evil.example/')
     q.evaluate(pj+";__hushPage.fill({u:'me',p:'x',h:'bank.example'});__hushPage.fill({u:'me',p:'x'})"); ok(q.evaluate("document.querySelector('[name=p]').value")=='','vault: nothing is filled on another site, or without naming the site')
     q.evaluate(pj+";__hushPage.fill({u:'me',p:'x',h:'evil.example'})"); ok(q.evaluate("document.querySelector('[name=p]').value")=='x','vault: the right site is filled'); q.close()
     pg.click('[data-fill]'); ok(pg.evaluate('window.__f && window.__f.user') == 'me', 'vault: fill hands the login to the page')
