@@ -806,6 +806,7 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
             .data_directory(app.path().app_data_dir().map_err(|e| e.to_string())?.join("tor-profile"))
             .additional_browser_args(&tor_args(port))
             .browser_extensions_enabled(false)
+            .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
             .initialization_script_for_all_frames("(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport','PublicKeyCredential','AuthenticatorResponse'])try{delete window[k];Object.defineProperty(window,k,{value:undefined})}catch(e){}try{Object.defineProperty(Navigator.prototype,'credentials',{get(){return undefined},configurable:false})}catch(e){}})();"),
         None => { let sp = SPACE.lock().clone();
             if !sp.is_empty() && !private { builder.data_directory(app.path().app_data_dir().map_err(|e| e.to_string())?.join("spaces").join(sp)).additional_browser_args(WV2_ARGS) }

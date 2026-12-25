@@ -86,8 +86,6 @@ pub fn quiet(wv: &tauri::Webview, tor: bool) {
             } }
         }
         if !tor { return; }
-        let deny = webview2_com::PermissionRequestedEventHandler::create(Box::new(|_, args| { if let Some(a) = args { a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?; } Ok(()) }));
-        let mut t = Default::default(); let _ = core.add_PermissionRequested(&deny, &mut t);
         for (m, a) in [("Emulation.setTimezoneOverride", r#"{"timezoneId":"UTC"}"#), ("Emulation.setLocaleOverride", r#"{"locale":"en-US"}"#)] {
             let h = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
             let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>(); let (m, a) = (w(m), w(a));

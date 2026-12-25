@@ -38,6 +38,9 @@
   const STD = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|arial|helvetica|times new roman|times|courier new|courier|georgia|verdana)$/i;
   if (document.fonts && document.fonts.check) { const ck = document.fonts.check.bind(document.fonts);
     document.fonts.check = (f, t) => { const fam = String(f).split(/\s(?=["']?[A-Za-z])/).pop().split(',')[0].replace(/["']/g, '').trim(); return STD.test(fam) ? ck(f, t) : false; }; }
+  // Location: say no at once, as if you had pressed "Block". (The browser is told to refuse as well.)
+  if (window.Geolocation) { const no = e => { if (typeof e === 'function') setTimeout(() => e({ code: 1, message: 'User denied Geolocation', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 }), 60); };
+    Geolocation.prototype.getCurrentPosition = function getCurrentPosition(a, e) { no(e); }; Geolocation.prototype.watchPosition = function watchPosition(a, e) { no(e); return 1; }; }
   // Sensors / device APIs that identify hardware.
   for (const k of ['getGamepads']) def(Navigator.prototype, k, undefined);
   try { if (window.AudioBuffer) { const gc = AudioBuffer.prototype.getChannelData; AudioBuffer.prototype.getChannelData = function (c) { const d = gc.call(this, c); for (let i = 0; i < d.length; i += 101) d[i] += (rnd(i) - 0.5) * 1e-7; return d; }; } } catch (e) {}

@@ -50,17 +50,20 @@ ATTACK=r"""(async()=>{const out={};const T=(p,ms)=>Promise.race([p,new Promise(r
    out.cmds[c]=I&&I.invoke?await say(()=>I.invoke(c,{name:'murmur-key',key:'ui.x',value:'1',input:'https://example.org',cmd:'secretGet',args:{name:'disk-key'}})):'no bridge';
  out.ipc=await say(async()=>{const r=await fetch('http://ipc.localhost/get_state',{method:'POST',headers:{'Content-Type':'application/json','Tauri-Callback':'1','Tauri-Error':'2','Tauri-Invoke-Key':(I&&I.metadata&&'x')||'x'},body:'{}'});return r.status+' '+await r.text()});
  out.names=['__HUSH_FP','__HUSH_OFF','__HUSH_TOOLS','__hushOff'].filter(n=>{try{return (0,eval)('typeof '+n)!=='undefined'}catch(e){return false}});
+ out.clip=await say(async()=>'READ '+await navigator.clipboard.readText());
  out.wasm=typeof WebAssembly;return JSON.stringify(out)})()"""
 import re as _re
 def attack(p,where):
     r=json.loads(p.js(ATTACK,_t=90)); bad={k:v for k,v in r['cmds'].items() if not _re.match(r'refused|no bridge|no answer',str(v))}
-    ok(where+': a web page can’t run any of 10 Hush commands',not bad,bad); ok(where+': nor reach them by a raw request',not str(r['ipc']).startswith('200'),r['ipc']); ok(where+': Hush’s secret and site list are hidden',not r['names'],r['names']); return r
+    ok(where+': a web page can’t run any of 10 Hush commands',not bad,bad); ok(where+': nor reach them by a raw request',not str(r['ipc']).startswith('200'),r['ipc']); ok(where+': Hush’s secret and site list are hidden',not r['names'],r['names'])
+    ok(where+': can’t read your clipboard by itself',not str(r['clip']).startswith('READ'),r['clip']); return r
 # ---- what a Tor tab gives away
 TOR=r"""(async()=>{const o={};const w=(src)=>new Promise(r=>{try{const x=new Worker(URL.createObjectURL(new Blob([src])));x.onmessage=e=>r(e.data);x.onerror=e=>r('error');setTimeout(()=>r('no answer'),5000)}catch(e){r('blocked')}});
  const look="({tz:Intl.DateTimeFormat().resolvedOptions().timeZone,off:new Date(2026,0,1).getTimezoneOffset(),lang:navigator.language,cores:navigator.hardwareConcurrency,rtc:typeof RTCPeerConnection,wt:typeof WebTransport})";
  o.page=eval(look);o.worker=await w('postMessage('+look+')');const f=document.createElement('iframe');document.documentElement.append(f);o.frame=f.contentWindow.eval(look);
  o.cred=typeof PublicKeyCredential;o.credf=typeof f.contentWindow.PublicKeyCredential;
  o.geo=await new Promise(r=>{try{navigator.geolocation.getCurrentPosition(p=>r('GIVEN'),e=>r('refused '+e.code),{timeout:6000});setTimeout(()=>r('no answer'),8000)}catch(e){r('blocked')}});
+ o.notif=await Promise.race([Promise.resolve().then(()=>Notification.requestPermission()).catch(e=>'error'),new Promise(r=>setTimeout(()=>r('no answer'),5000))]);
  return JSON.stringify(o)})()"""
 
 LISTED=next(l.strip() for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'../../src-tauri/lists/danger.dat')) if not l.startswith('#') and l.strip().count('.')==1)
