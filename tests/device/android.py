@@ -54,8 +54,15 @@ try:
     stun="(async()=>{const f=document.createElement('iframe');f.sandbox='allow-scripts allow-same-origin';document.documentElement.append(f);const R=f.contentWindow.RTCPeerConnection||window.RTCPeerConnection;if(!R)return 'no WebRTC';const c=new R({iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun.cloudflare.com:3478'}]});const o=[];c.onicecandidate=e=>e.candidate&&o.push(e.candidate.candidate);c.createDataChannel('x');await c.setLocalDescription(await c.createOffer());await new Promise(r=>setTimeout(r,6000));return o.join('\\n')||'no address found'})()"
     v=tp.js(stun,_t=40); note('WebRTC in a Tor page: '+str(v)[:200]); ok('Tor mode: WebRTC can’t reveal an address','srflx' not in str(v),v)
     h=disk('torproject'); note('Tor site named on disk while open: '+str(h[:6]))
-    ui.js("setTor(false).then(()=>1)",_t=60); time.sleep(4); ok('the safety net goes away with Tor mode','tun0' not in sh('ip -o link'),sh('ip -o link')[-300:]); q=visit('https://example.com/?after','example.com/?after'); ok('normal browsing works again','Example' in q.js('document.title')); v=q.js(stun,_t=40); note('WebRTC in a normal page: '+str(v)[:300]);
-    ui.js("setTor(true).then(()=>torOn)",_t=240); ok('Tor mode a second time: the safety net is back','tun0' in sh('ip -o link')); q=visit('https://check.torproject.org/api/ip','check.torproject.org'); ok('and Tor still works',  '"IsTor":true' in str(q.js('document.body.innerText'))); ui.js("setTor(false).then(()=>1)",_t=60); time.sleep(4); stop(); h=[x for x in disk('check.torproject.org')]; ok('nothing from the Tor site is on disk afterwards',not h,h)
+    ui.js("setTor(false).then(()=>1)",_t=60); time.sleep(4); ok('the safety net goes away with Tor mode','tun0' not in sh('ip -o link'),sh('ip -o link')[-300:]); q=visit('https://example.com/?after','example.com/?after'); ti=''
+    for k in range(20):
+        try: ti=q.js("document.title+' | '+location.href+' | '+(document.body?document.body.innerText.slice(0,80):'')")
+        except Exception as e: ti=str(e)[:200]
+        if 'Example Domain' in str(ti): break
+        time.sleep(1.5)
+        if k%5==4: q=find(ports,'example.com/?after',20)
+    ok('normal browsing works again','Example Domain' in str(ti),ti); note(f'normal page ready after {k} waits'); v=q.js(stun,_t=40); note('WebRTC in a normal page: '+str(v)[:300]);
+    ui.js("setTor(true).then(()=>torOn)",_t=240); ok('Tor mode a second time: the safety net is back','tun0' in sh('ip -o link')); q=visit('https://check.torproject.org/api/ip','check.torproject.org'); time.sleep(5); v=str(q.js('document.body.innerText')); ok('and Tor still works','"IsTor":true' in v,v[:200]); ui.js("setTor(false).then(()=>1)",_t=60); time.sleep(4); stop(); h=[x for x in disk('check.torproject.org')]; ok('nothing from the Tor site is on disk afterwards',not h,h)
 except Exception as e: ok('Tor tests ran',False,e)
 stop(); h=disk(tag); ok('nothing from the private tab is on disk',not h,h)
 ui=start(); r=json.loads(ui.js("(async()=>{const s=await inv('get_state');return JSON.stringify([localStorage.getItem('hush.notes'),s.bookmarks.map(b=>b.title),(await inv('history_list',{})).length,s.locked])})()")); ok('everything opens again after a restart',r[0]=='SECRETnote' and 'SECRETmark' in r[1] and r[2]>0 and not r[3],r)

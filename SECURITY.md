@@ -6,18 +6,26 @@ If you find a security issue in Hush, please don't open a public issue. Contact 
 You'll get an answer within a few days.
 
 ## What Hush promises
-- **Web pages can't control Hush.** Pages run in separate tab webviews with no access to Hush's own commands
-  (checked by `security_tests` on every build).
-- **No data leaves your device** except requests to the sites you visit, and — only when you ask — filter-list
-  downloads and the update check on GitHub.
+- **Web pages can't control Hush.** Pages run in separate tab webviews with no access to Hush's own commands.
+- **No tracking, no accounts.** Hush contacts the sites you visit, the services you turn on (Murmur's relays, Tor, sync, the AI
+  assistant's model download), and GitHub for updates and for its lists. The list of dangerous sites is refreshed once a day (not
+  while Tor is running) and can be turned off in Settings; every site is checked on your device, so no address is sent anywhere.
 - **No dangerous links.** The address bar and tabs refuse `file:`, `javascript:`, `intent:` and app-internal schemes.
 - **Private tabs** use a separate, throw-away browser profile (Windows: in-memory; Android: separate profile on WebView 123+).
+- **Tor tabs** send everything through Tor. On Windows, name lookups outside Tor are refused by the engine itself. On Android a
+  local VPN interface drops everything Hush sends except the Tor connection (if you give the permission it asks for).
+  Hush is not Tor Browser: a site can still tell that you use Hush.
+- **Stored data is encrypted** with a key kept by the operating system (Windows DPAPI, Android Keystore).
+  Cookies and the web engine's own cache are not covered by this.
 
 ## How it's checked
-- Unit tests for the rules above run on Windows, macOS and Linux for every change.
+- Unit and interface tests run on every change.
+- The real Windows app, and the Android app on an emulator, are started, attacked and searched for traces every week and before
+  releases (`tests/device`, workflow "Device tests"), including Tor over the real network with a recording of name lookups.
 - `cargo audit` (known-vulnerable Rust libraries) and GitHub CodeQL (static analysis) run on every change and weekly.
+- Release files carry a build proof. Check one with `gh attestation verify <file> --repo wmitch3ll/hush`.
 - Dependabot opens update pull requests for Rust libraries and build tools.
 - Web engines (Microsoft WebView2, Android System WebView) are patched by Windows Update and Google Play.
 
 ## Not yet
-No independent audit has been done. Test builds are debug builds and the Windows installer is not code-signed.
+No independent audit has been done. The Windows installer is not code-signed. Murmur has no forward secrecy.
