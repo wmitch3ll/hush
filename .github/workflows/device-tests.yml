@@ -16,7 +16,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0   # v2
         with: { workspaces: "src-tauri", key: "win-x64-device", cache-on-failure: true }
       - { name: Filter lists, shell: bash, run: sh tools/fetch-lists.sh }
-      - { name: Build (as shipped, plus a debugging port), shell: bash, run: cd src-tauri && cargo build --release --features tauri/custom-protocol,device-tests }
+      - name: Build (as shipped, plus a debugging port)
+        shell: bash
+        run: cd src-tauri && cargo build --release --features tauri/custom-protocol,device-tests
       - run: pip install websockets==15.0.1
       - { name: Attack the real app, run: python tests/device/windows.py src-tauri/target/release/hush.exe }
   android:
