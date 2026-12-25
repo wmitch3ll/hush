@@ -1424,7 +1424,8 @@ window.HushMsg = function (A) {
   // the call audio/video then goes straight between the two devices (WebRTC, encrypted). Because that part can't go through Tor,
   // what it reveals depends on the choice in Connection → Calls: same network only (reveals nothing), your own relay server, or a public helper.
   /** Calls can't run through Tor. While Tor is in use, say so before a call shows this device's address to the other side. */
-  const callOk = () => !(A.torOn && A.torOn()) || (prefs().callMode === 'turn' && prefs().turn) || confirm('Calls don’t go through Tor. The other person (and any helper server) can see your real IP address.\n\nContinue?');
+  // On phones Tor mode blocks everything that isn't Tor, calls included.
+  const callOk = () => A.mobile && A.torOn && A.torOn() ? (A.toast('Calls can’t work while Tor mode is on. Turn it off first.'), false) : !(A.torOn && A.torOn()) || (prefs().callMode === 'turn' && prefs().turn) || confirm('Calls don’t go through Tor. The other person (and any helper server) can see your real IP address.\n\nContinue?');
   /** "Same network only" must mean that: take every address that isn't a local one out of what we send, and out of what we're told to connect to
       (otherwise a caller could name a server of theirs and see our real address when this device tries it). */
   const localAddr = a => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)[\d.]+$/.test(a) || /^(fe[89ab][0-9a-f]:|f[cd][0-9a-f]{2}:)[0-9a-f:]+$/i.test(a) || /^[0-9a-f-]{36}\.local$/i.test(a);

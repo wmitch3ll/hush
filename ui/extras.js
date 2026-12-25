@@ -166,7 +166,7 @@ window.HushX = function (A) {
     const hrs = +(A.pref('archive') || 0); if (!hrs) return;
     const cutoff = Date.now() - hrs * 3600e3, list = archived();
     for (const t of tabs) {
-      if (t.id === cur || t.priv || t.audio || t.pinned || !t.url || !/^https?:/.test(t.url)) continue;
+      if (t.id === cur || t.priv || t.tor || (A.torOn && A.torOn()) || t.audio || t.pinned || !t.url || !/^https?:/.test(t.url)) continue;
       if ((t.last || t.opened || Date.now()) > cutoff) continue;
       list.unshift({ url: t.url, title: t.title || host(t.url), ws: t.ws, at: Date.now() }); close(t.id);
     }
@@ -249,6 +249,7 @@ window.HushX = function (A) {
     // and a page can't fire them in a stream.
     if (ev.action && ev.action !== 'summarize' && !(A.pref('wheel') || WHEEL_DEF).split(',').includes(ev.action)) return;
     const t = Date.now(); GEST = GEST.filter(x => t - x < 4000); if (GEST.length >= 4) return; GEST.push(t);
+    if (id === 'tor' && A.torOn && A.torOn() && !confirm('Turn off Tor mode? Sites will see your real address again.')) return;   // a page could have asked for this
     if (id && id !== 'none' && ACTIONS[id]) { A.toast(ACTIONS[id]); A.act(id); }
   }
   const WHEEL_DEF = 'back,forward,reload,newtab,closetab,screenshot';
@@ -325,7 +326,7 @@ window.HushX = function (A) {
     const st = A.state(), bms = (st.bookmarks || []).filter(b => /^https?:/.test(b.url)), ui = st.settings.ui || {};
     const keep = ['color', 'look', 'theme', 'search', 'force_dark', 'fp', 'clean_links', 'video_bar', 'gestures', 'wheel', 'archive', 'sp_bg', 'sp_clock', 'sp_notes', 'bangs'].filter(k => ui[k] != null && !(k === 'sp_bg' && ui[k] === 'image'));
     const s = Object.fromEntries(keep.map(k => [k, ui[k]])); if (st.settings.search) s.search = st.settings.search;
-    const t = tabs.filter(x => !x.priv && /^https:/.test(x.url)).map(x => x.url);
+    const t = tabs.filter(x => !x.priv && !x.tor && /^https:/.test(x.url)).map(x => x.url);
     const enc = o => 'hush://import#' + btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     let nb = bms.length, nt = t.length, link = enc({ v: 2, s, t, b: bms.map(b => [b.title.slice(0, 40), b.url, b.folder || '']) });
     while (link.length > maxLen && (nt > 0 || nb > 0)) { if (nt > nb / 2 && nt > 0) nt--; else nb--; link = enc({ v: 2, s, t: t.slice(0, nt), b: bms.slice(0, nb).map(b => [b.title.slice(0, 40), b.url, b.folder || '']) }); }
@@ -689,7 +690,7 @@ window.HushX = function (A) {
   // ---------------- Downloads: a live drop-down (like other browsers) and a clear, detailed list ----------------
   // Kept for this session only. Android reports progress; Windows reports start/finish (the bar then just moves).
   const DLK = 'hush.dl';
-  const dlSave = () => { try { localStorage.setItem(DLK, JSON.stringify(DL.items.filter(d => d.state === 'done' || d.state === 'failed' || d.state === 'cancelled').slice(0, 100).map(d => ({ key: d.key, name: d.name, host: d.host, path: d.path, mime: d.mime, total: d.total, bytes: d.bytes, state: d.state, t0: d.t0, t1: d.t1, id: d.id, error: d.error })))); } catch {} };
+  const dlSave = () => { try { localStorage.setItem(DLK, JSON.stringify(DL.items.filter(d => !d.priv && (d.state === 'done' || d.state === 'failed' || d.state === 'cancelled')).slice(0, 100).map(d => ({ key: d.key, name: d.name, host: d.host, path: d.path, mime: d.mime, total: d.total, bytes: d.bytes, state: d.state, t0: d.t0, t1: d.t1, id: d.id, error: d.error })))); } catch {} };
   const dlLoad = () => { try { const a = JSON.parse(localStorage.getItem(DLK) || '[]'); return Array.isArray(a) ? a.filter(d => d && d.name && d.state).map(d => Object.assign({ speed: 0, _b: 0, _t: 0 }, d)) : []; } catch { return []; } };
   const DL = { items: dlLoad(), filter: 'all', q: '', hover: false, hideT: 0, dismissed: false, box: null, o: null };
   const dlBytes = n => { n = +n || 0; if (n < 1024) return n + ' B'; const u = ['KB', 'MB', 'GB', 'TB']; let i = -1; do { n /= 1024; i++; } while (n >= 1024 && i < 3); return (n >= 100 ? n.toFixed(0) : n.toFixed(1)) + ' ' + u[i]; };
@@ -705,6 +706,7 @@ window.HushX = function (A) {
     if (!d && p.state !== 'started') d = DL.items.find(x => x.key === key);
     const now = Date.now();
     if (!d) { d = { key, t0: now, bytes: 0, total: 0, speed: 0, _b: 0, _t: now }; DL.items.unshift(d); DL.dismissed = false; }
+    if (p.priv) d.priv = true;   // from a private or Tor tab: listed until Hush closes, never saved
     if (p.name) d.name = p.name; else if (!d.name) d.name = 'download';
     if (p.url) { d.url = p.url; d.host = host(p.url); }
     if (p.path) d.path = p.path; if (p.mime) d.mime = p.mime; if (p.id != null) d.id = String(p.id);

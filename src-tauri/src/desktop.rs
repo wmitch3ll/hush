@@ -791,8 +791,7 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
         .on_download(move |_wv, ev| on_download(&app_dl, &lbl_dl, ev))
         // Private tabs: in-memory profile, nothing written to disk, gone when the tab closes.
         .incognito(private)
-        .browser_extensions_enabled(true)
-        .extensions_path(crate::extensions::dir(&app))
+        .browser_extensions_enabled(true)   // must be the same for every view of this engine; private tabs just don't load any (below)
         // All frames: streaming sites embed other sites' players; the popup guard and the split-screen media helper
         // must run inside those player frames too.
         .initialization_script_for_all_frames(include_str!("harden.js"))
@@ -800,6 +799,8 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
         .initialization_script_for_all_frames(&crate::scriptlets_init_js(private))
         // Tor tabs look identical to every other Tor user (UTC, letterboxing, fonts, hardware).
         .initialization_script_for_all_frames(&format!("var __HUSH_UNIFORM={};{}", if tor.is_some() { "'tor'" } else { "''" }, crate::UNIFORM_JS));
+    // An extension sees every page it runs on, so it stays out of private tabs (Tor tabs have extensions switched off).
+    let builder = if private { builder } else { builder.extensions_path(crate::extensions::dir(&app)) };
     let builder = match tor {
         Some(port) => builder
             .proxy_url(format!("socks5://127.0.0.1:{port}").parse().map_err(|e: url::ParseError| e.to_string())?)

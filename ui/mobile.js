@@ -151,10 +151,13 @@ async function go(v){
   catch(e){progress(false);return toast("Couldn’t open that page")}
   render();
 }
-function render(){
+/** Phones show little of an address, so the start of "accounts.google.com.sign-in.example" would look like Google. Show the site's name, cut at the front if it must be. */
+function shownUrl(u){if(pref("full_url")==="on")return u;const h=bare(u);if(!h||!/^https?:/.test(u))return u;const e=$("#url"),w=e.clientWidth;if(!w)return h;const c=shownUrl.c||(shownUrl.c=document.createElement("canvas").getContext("2d"));c.font=getComputedStyle(e).font;
+  const pad=parseFloat(getComputedStyle(e).paddingLeft)+parseFloat(getComputedStyle(e).paddingRight)+4;if(c.measureText(h).width<=w-pad)return h;let k=1;while(k<h.length-4&&c.measureText("…"+h.slice(k)).width>w-pad)k++;return "…"+h.slice(k)}
+function render(){curtain();
   const t=T(), h=t?hostOf(t.url):"", live=!!(t&&t.native);
   document.body.classList.toggle("priv",!!t?.priv);
-  if(document.activeElement!==$("#url"))$("#url").value=live?t.url:"";
+  if(document.activeElement!==$("#url"))$("#url").value=live?shownUrl(t.url):"";
   $("#url").placeholder=t?.priv?"Private — nothing is saved":"Search or enter address";
   $("#shield").classList.toggle("off",allow.has(h));$("#shield").classList.toggle("priv",!!t?.priv);
   $("#tabs-btn span").textContent=inWs().length;$("#tb-tabs span").textContent=inWs().length;$("#tb-back").disabled=!live;$("#tb-fwd").disabled=!(live&&t.canFwd);
@@ -260,7 +263,7 @@ window.__hushEvent=(name,d)=>{
   if(name==="tabUrl"){const t=tabs.find(x=>x.native===d.id);if(!t)return;t.url=d.url;t.title=d.title||t.title;t.canBack=d.canBack;t.canFwd=d.canFwd;
     if(d.state==="finished"&&torOn)HX.bump("tor");
     if(d.state==="finished"&&t.id===cur){const n=HX.tabNote.get(d.url);if(n)toast(""+n.slice(0,90))}
-    if(d.state==="finished"){if(!t.priv&&!torOn&&d.url.startsWith("http"))inv("history_add",{url:d.url,title:t.title||bare(d.url)}).catch(()=>{});if(!t.priv&&!torOn&&t.id===cur)HXBR.seen(d.url,brainA());if(t.id===cur)try{HM.api.togetherNav(d.url)}catch(e){}saveSession()}
+    if(d.state==="finished"){if(!t.priv&&!torOn&&d.url.startsWith("http"))inv("history_add",{url:d.url,title:t.title||bare(d.url)}).catch(()=>{});if(!t.priv&&!torOn&&t.id===cur)HXBR.seen(d.url,brainA());if(t.id===cur&&!t.priv&&!torOn)try{HM.api.togetherNav(d.url)}catch(e){}saveSession()}
     if(torOn&&d.state==="started"&&d.url!==t.preTor)t.tor=true;   // opened inside Tor: never reload it outside
     if(d.state==="started"&&!torOn&&/^https?:/.test(d.url)&&listHas("tor_sites",bare(d.url)))torFor(d.url);
     if(t.id===cur){progress(d.state==="started");toolsShow(true);render();requestAnimationFrame(insets)}}
@@ -450,8 +453,11 @@ function runAction(id){const t=T();const A={memory:()=>openMemory(),gameday:()=>
   copylink:()=>t&&copy(t.url),dark:async()=>{await setPref("force_dark",pref("force_dark")==="true"?"false":"true");applyDarkNow()},alltabs:()=>openSwitcher(),home:()=>newTab(false,true),
   private:()=>newTab(true),mute:()=>toggleMute(t),boosts:()=>{if(!T()?.native)return toast("Open a website first");drawMenu();$("#m-boost")?.click()},destruct:()=>{if(!t)return;actions("Self-destruct this tab",HX.DESTRUCT.map(([l,m])=>[l,()=>{t.destruct=m?Date.now()+m*60000:0;toast(m?"Closes in "+l:"Off")}]))}};
   (A[id]||(()=>{}))()}
+// No screenshots or recent-apps picture of Murmur, Echo and the Vault; no recent-apps picture of private and Tor pages.
+let vaultUp=false,curtainWas="";function curtain(){let on=vaultUp;try{on=on||(JSON.parse(localStorage.getItem("hush.msg.prefs")||"{}").curtain!==false&&(sheet==="msgs"||sheet==="echos"))}catch(e){}
+  const hide=torOn||tabs.some(t=>t.priv&&(t.id===cur||sheet==="switcher")),k=on+"|"+hide;if(k===curtainWas)return;curtainWas=k;native("secure",{on,hide}).catch(()=>{curtainWas=""})}
 let dock=null;
-function show(id){if(dock&&id!==dock){$("#"+dock).classList.remove("dock");dock=null;setTimeout(insets,30)}sheet=id;try{const cp=JSON.parse(localStorage.getItem("hush.msg.prefs")||"{}").curtain!==false;native("secure",{on:cp&&(id==="msgs"||id==="echos")}).catch(()=>{})}catch(e){}["switcher","menu","settings","downloads","site","history","cmd","reading","focus","about","xs","msgs","echos","privacy"].forEach(s=>$("#"+s).classList.toggle("on",s===id));
+function show(id){if(dock&&id!==dock){$("#"+dock).classList.remove("dock");dock=null;setTimeout(insets,30)}sheet=id;curtain();["switcher","menu","settings","downloads","site","history","cmd","reading","focus","about","xs","msgs","echos","privacy"].forEach(s=>$("#"+s).classList.toggle("on",s===id));
   if(id!=="cmd"&&document.activeElement?.id==="cmdq")document.activeElement.blur();syncNative()}
 const head=title=>`<div class="grab"></div><h2>${title}<button class="btn sm" data-done>Done</button></h2>`;
 const wire=el=>{HX.a11y(el);el.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>show(null));const h=el.querySelector("h2");if(h)sheetGestures(h)};
@@ -595,12 +601,12 @@ function openMemory(){const x=$("#xs");x.innerHTML="";x.style.padding="0";const 
   const obs=new MutationObserver(()=>{if(!x.classList.contains("on")){x.style.padding="";obs.disconnect()}});obs.observe(x,{attributes:true,attributeFilter:["class"]});
   HXBR.open(d,{pref,setPref,toast,open:u=>{show(null);newTab();go(u)},close:()=>show(null),aiName:HX.aiName(),ask:HX.ai.on()&&HX.ai.status()==="ready"?(pr,on)=>HX.ai.ask(pr,on,300):null});show("xs")}
 function openVault(imp){const x=$("#xs");x.innerHTML="";x.style.padding="0";const d=document.createElement("div");d.style.cssText="flex:1;min-height:0;overflow:auto;padding:calc(env(safe-area-inset-top,0px) + 14px) 14px 28px";x.append(d);
-  const obs=new MutationObserver(()=>{if(!x.classList.contains("on")){x.style.padding="";obs.disconnect()}});obs.observe(x,{attributes:true,attributeFilter:["class"]});
+  vaultUp=true;curtain();const obs=new MutationObserver(()=>{if(!x.classList.contains("on")){x.style.padding="";obs.disconnect();vaultUp=false;curtain()}});obs.observe(x,{attributes:true,attributeFilter:["class"]});
   const t=T(),h=t&&/^https?:/.test(t.url)&&!t.priv?hostOf(t.url).replace(/^www\./,""):"";
-  HXVUI.open(d,{host:h,readForm:h?()=>inv("page_query",{q:"forms"}):null,fill:it=>inv("page_action",{action:"fill",arg:JSON.stringify({u:it.user,p:it.pass})}),copy:s=>inv('copy_secret',{text:s}).catch(()=>navigator.clipboard.writeText(s).catch(()=>{})),toast,
+  HXVUI.open(d,{host:h,readForm:h?()=>inv("page_query",{q:"forms"}):null,fill:(it,h)=>inv("page_action",{action:"fill",arg:JSON.stringify({u:it.user,p:it.pass,h})}),copy:s=>inv('copy_secret',{text:s}).catch(()=>navigator.clipboard.writeText(s).catch(()=>{})),toast,
     range:p=>inv("pwned_range",{prefix:p}),openUrl:u=>{show(null);newTab();go(u)},close:()=>show(null),bookmarks:async items=>{const n=await inv("import_bookmarks",{items});await loadState();return n},
-    bio:{on:()=>pref("vault_bio")!=="false",enable:pw=>native("secretSet",{name:"vault-pw",value:pw}).catch(()=>{}),
-      unlock:async()=>{const r=await native("biometric");if(!r||!r.ok)return null;const v=await native("secretGet",{name:"vault-pw"});return v&&typeof v.value==="string"?v.value:null}}});
+    bio:{on:()=>pref("vault_bio")==="on",enable:async pw=>{await native("bioSave",{value:pw});await setPref("vault_bio","on")},disable:async()=>{await setPref("vault_bio","off");await native("bioDel").catch(()=>{})},
+      unlock:()=>native("bioLoad")}});
   show("xs");if(imp)setTimeout(()=>d.querySelector("[data-v=import]")?.click(),500)}
 function openCmd(){vibe();const el=$("#cmd");
   const ACT=[["New tab",()=>newTab()],["New private tab",()=>newTab(true)],["Find in page",()=>{show(null);findMode(true)}],["Reader view",()=>{show(null);inv("page_action",{action:"reader"})}],
@@ -775,10 +781,10 @@ async function drawAbout(){const el=$("#about");let info={build:"?"};try{info=aw
     Tauri, wry, tao — MIT / Apache 2.0<br>AndroidX libraries — Apache 2.0<br>QR code generator based on Project Nayuki’s algorithm — MIT</div>`;
   wire(el);
   $("#a-upd").onclick=async()=>{$("#a-updt").textContent="Checking…";try{const u=await inv("check_update");
-      if(u.newer&&u.apk){$("#a-updt").textContent=`Build ${u.latest} is ready — tap to update now`;$("#a-upd").onclick=async()=>{$("#a-updt").textContent="Downloading… the install screen opens when it’s done";try{await native("installApk",{url:u.apk})}catch(e){$("#a-updt").textContent=String(e).includes("needs-permission")?"Allow Hush to install apps on the screen that just opened, then come back and tap again":"Couldn’t start the update — tap to try again"}}}
+      if(u.newer&&u.apk){$("#a-updt").textContent=`Build ${u.latest} is ready — tap to update now`;$("#a-upd").onclick=async()=>{$("#a-updt").textContent="Downloading… the install screen opens when it’s done";try{await native("installApk",{url:u.apk,sha:u.apk_sha||""})}catch(e){$("#a-updt").textContent=String(e).includes("needs-permission")?"Allow Hush to install apps on the screen that just opened, then come back and tap again":"Couldn’t start the update — tap to try again"}}}
       else if(u.newer){$("#a-updt").textContent=`Build ${u.latest} is still being built — try again in a few minutes`}
       else $("#a-updt").textContent="You’re on the newest build ("+u.latest+")"}
-    catch(e){if(String(e).includes("private")){$("#a-updt").textContent="Your GitHub repo is private — tap to open the releases page";$("#a-upd").onclick=()=>{show(null);newTab(false,true);go("https://github.com/wmitch3ll/hush/releases")}}
+    catch(e){if(torOn){$("#a-updt").textContent="Turn Tor mode off to check for updates";return}if(String(e).includes("private")){$("#a-updt").textContent="Your GitHub repo is private — tap to open the releases page";$("#a-upd").onclick=()=>{show(null);newTab(false,true);go("https://github.com/wmitch3ll/hush/releases")}}
       else $("#a-updt").textContent="Couldn’t check right now"}};
   $("#a-def").onclick=()=>native("askDefault");
   native("isDefault").then(r=>{if(r&&r.default)$("#a-deft").textContent="Hush is your default browser ✓"}).catch(()=>{})}

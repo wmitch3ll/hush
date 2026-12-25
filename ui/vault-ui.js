@@ -27,7 +27,7 @@
 
   function open(el, o) {
     o = o || {}; if (!document.getElementById('vx-css')) { const s = document.createElement('style'); s.id = 'vx-css'; s.textContent = CSS; document.head.append(s); }
-    let view = 'list', sel = null, q = '', form = null, msg = '';
+    let view = 'list', sel = null, q = '', form = null, msg = '', bioGone = false;
     const root = document.createElement('div'); root.className = 'vx'; el.replaceChildren(root);
     const toast = m => (o.toast ? o.toast(m) : 0), $ = s => root.querySelector(s), $$ = s => [...root.querySelectorAll(s)];
     const off = V.sub(() => { if (!root.isConnected) return off(); if (!V.unlocked() && view !== 'lock') { view = 'lock'; draw(); } });
@@ -43,10 +43,10 @@
       const pw = $('#pw'); pw.focus(); const er = t => { $('#er').textContent = t; };
       const sb = $('#sb'); if (sb) pw.oninput = () => { sb.innerHTML = bar(V.strength(pw.value)); };
       const go = async () => { $('#go').disabled = true; er('');
-        try { if (fresh) { if (pw.value !== $('#pw2').value) throw new Error('The two passwords don’t match'); await V.create(pw.value); if (o.bio && o.bio.on()) o.bio.enable(pw.value); } else { await V.unlock(pw.value); if (o.bio && o.bio.on()) o.bio.enable(pw.value); }
+        try { if (fresh) { if (pw.value !== $('#pw2').value) throw new Error('The two passwords don’t match'); await V.create(pw.value); } else { await V.unlock(pw.value); if (o.bio && o.bio.on() && bioGone) o.bio.enable(pw.value).catch(() => o.bio.disable()); }
           msg = ''; view = 'list'; draw(); } catch (e) { er(e.message || 'Couldn’t unlock'); $('#go').disabled = false; } };
       $('#go').onclick = go; root.querySelectorAll('input').forEach(i => i.onkeydown = e => { if (e.key === 'Enter') go(); });
-      const bio = $('#bio'); if (bio) bio.onclick = async () => { try { const p = await o.bio.unlock(); if (p) { await V.unlock(p); view = 'list'; draw(); } } catch (e) { er('Couldn’t unlock that way — use your password'); } };
+      const bio = $('#bio'); if (bio) bio.onclick = async () => { try { const r = await o.bio.unlock(); if (r && r.gone) { bioGone = true; return er('Your phone’s fingerprints changed. Enter your master password.'); } if (r && r.value) { await V.unlock(r.value); view = 'list'; draw(); } } catch (e) { er('Couldn’t unlock that way — use your password'); } };
       const x = $('[data-x]'); if (x) x.onclick = () => o.close();
     }
 
@@ -63,12 +63,14 @@
         ${items.length ? `<div class=card>${items.slice(0, 300).map(x => `<div class=it data-id="${esc(x.id)}"><i class=fav style="background:${hue(x.host)}">${esc(x.host[0] || '?')}</i><div><b>${esc(x.name || x.host)}</b><small>${esc(x.user || '—')} · ${esc(x.host)}</small></div>${issues.has(x.id) ? '<span class=tag>Fix</span>' : ''}</div>`).join('')}</div>`
           : `<div class="card hero">${LOCK}<p>${f ? 'Nothing matches.' : 'No logins yet. Add one, save one when you sign in to a site, or bring them over from another browser.'}</p></div>`}
         <div class=card style="padding:12px 14px;display:grid;gap:10px">${[['offer', 'Offer to fill and save on pages', ''], ['sync', 'Sync with my linked devices', 'Needs the same master password on each. Sent encrypted through Murmur.']].map(([k, t, d]) => `<div class=row style="flex-wrap:nowrap"><span class=grow><b style="font-weight:600">${t}</b>${d ? `<small style="display:block;color:var(--mute)">${d}</small>` : ''}</span><button data-opt="${k}">${(localStorage.getItem('hush.vault.' + k) || (k === 'offer' ? '1' : '0')) === '1' ? 'On' : 'Off'}</button></div>`).join('')}</div>
+        ${o.bio ? `<div class=card style="padding:12px 14px"><div class=row style="flex-wrap:nowrap"><span class=grow><b style="font-weight:600">Unlock with fingerprint or face</b><small style="display:block;color:var(--mute)">Your master password is locked in the phone’s secure hardware. Adding a new fingerprint turns this off.</small></span><button data-bio>${o.bio.on() ? 'On' : 'Off'}</button></div></div>` : ''}
         <div class=seg><button data-v=audit>Health check${a.weak.length + a.reused.length ? ` · ${a.weak.length + a.reused.length}` : ''}</button><button data-v=import>Import</button><button data-v=export>Export</button><button data-v=gen>Generator</button><button data-lock>Lock</button></div>`;
       const qi = $('#q'); qi.oninput = () => { q = qi.value; const p = qi.selectionStart; listView().then(() => { const n = $('#q'); if (n) { n.focus(); n.setSelectionRange(p, p); } }); };
       $$('.it').forEach(r => r.onclick = () => { sel = r.dataset.id; view = 'item'; draw(); });
       $$('[data-opt]').forEach(b => b.onclick = async () => { const k = 'hush.vault.' + b.dataset.opt, on = b.textContent !== 'On'; localStorage.setItem(k, on ? '1' : '0'); b.textContent = on ? 'On' : 'Off';
         if (b.dataset.opt === 'sync' && on) { if (!V.canSync()) { toast('Lock the vault and unlock it once to start syncing (Murmur must be set up)'); } else await V.resend(); } });
-      const fl = $('[data-fill]'); if (fl) fl.onclick = () => { const it = V.all().find(x => x.id === fl.dataset.fill); if (it && o.fill) { o.fill(it); toast('Filled'); } };
+      const bb = $('[data-bio]'); if (bb) bb.onclick = async () => { if (o.bio.on()) { await o.bio.disable(); toast('Fingerprint unlock is off'); return listView(); } view = 'bio'; draw(); };
+      const fl = $('[data-fill]'); if (fl) fl.onclick = () => { const it = V.all().find(x => x.id === fl.dataset.fill); if (it && o.fill) { o.fill(it, o.host); toast('Filled'); } };
       const sv = $('[data-save]'); if (sv) sv.onclick = async () => { await V.add({ host: o.host, user: form.user, pass: form.pass }); form = null; toast('Saved to vault'); draw(); };
       const lk = $('[data-lock]'); if (lk) lk.onclick = () => V.lock();
       const x = $('[data-x]'); if (x) x.onclick = () => o.close();
@@ -86,7 +88,7 @@
         <div class=row>${o.fill && o.host && V.forHost(o.host).some(x => x.id === it.id) ? '<button class=p data-fillnow>Fill in page</button>' : ''}<button data-edit>Edit</button><button data-pwn>Check for breaches</button><button class=d data-del>Delete</button></div><div class=err id=er></div>`;
       $('#sh').onclick = () => { shown = !shown; $('#pv').textContent = shown ? it.pass : '••••••••••••'; $('#sh').textContent = shown ? 'Hide' : 'Show'; };
       $('[data-cu]').onclick = () => { o.copy && o.copy(it.user); toast('Username copied'); }; $('[data-cp]').onclick = () => { o.copy && o.copy(it.pass); toast('Password copied — cleared in a minute'); };
-      $('[data-open]').onclick = () => o.openUrl && o.openUrl('https://' + it.host); const fn = $('[data-fillnow]'); if (fn) fn.onclick = () => { o.fill(it); toast('Filled'); o.close && o.close(); };
+      $('[data-open]').onclick = () => o.openUrl && o.openUrl('https://' + it.host); const fn = $('[data-fillnow]'); if (fn) fn.onclick = () => { o.fill(it, o.host); toast('Filled'); o.close && o.close(); };
       $('[data-edit]').onclick = () => { view = 'add'; draw(); };
       $('[data-del]').onclick = async function () { if (this.dataset.sure) { await V.remove(it.id); sel = null; view = 'list'; draw(); } else { this.dataset.sure = 1; this.textContent = 'Tap again to delete'; } };
       $('[data-pwn]').onclick = async () => { if (!o.range) return; $('#er').style.color = 'var(--mute)'; $('#er').textContent = 'Checking…';
@@ -114,6 +116,11 @@
         $('#len').oninput = e => { st.len = +e.target.value; cur = V.generate(st); paint(); }; $$('[data-k]').forEach(b => b.onclick = () => { st[b.dataset.k] = !st[b.dataset.k]; cur = V.generate(st); paint(); }); };
       paint();
     }
+
+    function bioView() {
+      root.innerHTML = `${head('Fingerprint unlock', true)}<div class="card" style="padding:16px;display:grid;gap:12px"><p>Type your master password once to turn this on.</p><input id=bp type=password placeholder="Master password" autocomplete=off><div class=err id=er></div><button class=p id=bg>Turn on</button></div>`;
+      $('#bp').focus(); $('#bg').onclick = async () => { const p = $('#bp').value; $('#bg').disabled = true; $('#er').textContent = '';
+        try { await V.unlock(p); await o.bio.enable(p); toast('Fingerprint unlock is on'); view = 'list'; draw(); } catch (e) { const er = $('#er'); if (er) { er.textContent = String(e && e.message || e); $('#bg').disabled = false; } } }; }
 
     function auditView() {
       const a = V.audit(), list = (t, arr, tag) => arr.length ? `<div><label>${t} · ${arr.length}</label><div class=card>${arr.slice(0, 50).map(x => `<div class=it data-id="${esc(x.id)}"><i class=fav style="background:${hue(x.host)}">${esc(x.host[0] || '?')}</i><div><b>${esc(x.name || x.host)}</b><small>${esc(x.user || '—')}</small></div><span class="tag ${tag || ''}">${t}</span></div>`).join('')}</div></div>` : '';
@@ -152,7 +159,7 @@
     async function draw() {
       if (!V.exists() || !V.unlocked()) { view = 'lock'; return lockScreen(); }
       if (view === 'lock') view = 'list';
-      await ({ list: listView, item: itemView, add: addView, gen: genView, audit: auditView, export: exportView, import: importView }[view] || listView)();
+      await ({ list: listView, item: itemView, add: addView, gen: genView, bio: bioView, audit: auditView, export: exportView, import: importView }[view] || listView)();
     }
     root.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-v]'); if (!b) return; const v = b.dataset.v; if (v === 'add') sel = null; view = v; if (v === 'list') form = null; draw(); });
     draw();

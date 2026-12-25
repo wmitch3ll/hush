@@ -664,6 +664,7 @@ async fn check_update() -> Result<Value, String> {
     let mine: u64 = BUILD.parse().unwrap_or(0);
     Ok(json!({ "current": BUILD, "latest": latest, "newer": mine > 0 && latest > mine, "name": r["name"], "page": r["html_url"],
                "exe": r["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"].as_str() == Some(if cfg!(target_arch = "aarch64") { "Hush-setup-arm64.exe" } else { "Hush-setup.exe" }))).map(|x| x["browser_download_url"].clone()),
+               "apk_sha": r["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"].as_str().map(|n| n.ends_with(".apk")).unwrap_or(false))).and_then(|x| x["digest"].as_str()?.strip_prefix("sha256:").map(str::to_ascii_lowercase)),
                "apk": r["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"].as_str().map(|n| n.ends_with(".apk")).unwrap_or(false))).map(|x| x["browser_download_url"].clone()) }))
 }
 /// Only files attached to Hush's own GitHub releases may be installed by the in-app updater.

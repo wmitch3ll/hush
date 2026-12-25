@@ -30,6 +30,26 @@ pg.js(LINK.replace('NAME','ctl')); time.sleep(6); note('normal tab lookups on th
 pg.js("window.scrollTo(0,50);1")
 ui.js(f"go('https://login.{LISTED}/')"); dp=find(ports,LISTED,40); time.sleep(2); ok('a dangerous site is replaced by a warning','looks dangerous' in dp.js('document.body.innerText'),dp.js('document.body.innerText')[:200]); ok('and never contacted',not dns(LISTED.split('.')[0]))
 dp.js("setTimeout(()=>{location.href='hush-danger://open'},100);1",tap=False); time.sleep(3); tt=[(t.get('title'),t['url'][:60]) for q in ports() for t in targets(q)]; ok('a script can’t press “Open it anyway”',any(a=='Dangerous site' for a,_ in tt),tt); dp.close(); ui=find(ports,'tauri.localhost',30)
+# a redirect must not get around the checks (Android hides redirects from the place where addresses are checked)
+RED='https://httpbin.org/redirect-to?url='
+def go(u): ui.js(f"go({json.dumps(u)})")
+def titles(): return [(t.get('title'),t['url'][:80]) for q in ports() for t in targets(q)]
+go(RED+'https%3A%2F%2Fdzredir.'+LISTED+'%2F'); time.sleep(12); tt=titles(); ok('a redirect to a dangerous site is replaced by the warning too',any(a=='Dangerous site' for a,_ in tt),tt); ok('and that one is never contacted either',not dns('dzredir'))
+ui=find(ports,'tauri.localhost',30); ui.js("setPref('tor_sites','example.net');window.__sf=setTor;window.torFor=async u=>{window.__tf=u};1"); go(RED+'https%3A%2F%2Fzzredir.example.net%2F'); time.sleep(12)
+ok('always-through-Tor also holds after a redirect',not dns('zzredir'),titles()); ui=find(ports,'tauri.localhost',30); ui.js("setPref('tor_sites','');1")
+# Hush's own downloader
+def grab(u,wait=90):
+    ui.js(f"native('downloadUrl',{{url:{json.dumps(u)},ua:'Mozilla/5.0'}}).then(()=>1)",_t=30); time.sleep(1)
+    for _ in range(wait):
+        d=json.loads(ui.js("JSON.stringify((HX.dl.all||[])[0]||null)") or 'null')
+        if d and d['state'] in('done','failed'): break
+        time.sleep(1)
+    f=sh("ls -t /sdcard/Download | head -1").strip(); return d,sh(f"cat '/sdcard/Download/{f}'")
+visit('https://httpbin.org/cookies/set?hushc=SECRETC','httpbin.org/cookies'); time.sleep(2); ui=find(ports,'tauri.localhost',30)
+d,b=grab('https://httpbin.org/cookies'); ok('a download works and is signed in on its own site',d and d['state']=='done' and 'SECRETC' in b,(d,b[:300]))
+d,b=grab(RED+'https%3A%2F%2Fpostman-echo.com%2Fget'); ok('a redirected download does not take the cookies along',d and d['state']=='done' and 'postman-echo' in b and 'SECRETC' not in b,(d,b[:400]))
+d,b=grab('https://httpbin.org/redirect-to?url=http%3A%2F%2Fexample.com%2F'); ok('a download refuses an unprotected redirect',d and d['state']=='failed',d)
+n=int(sh('ls /sdcard/Download | wc -l').strip() or 0)
 # private tab
 tag='PRIV'+uuid.uuid4().hex[:8]; ui.js("newTab(true);1",_t=20); pv=visit(f'https://example.org/?{tag}',tag); time.sleep(2); attack(pv,'private tab'); pv.js(f"localStorage.setItem('x','{tag}s');document.cookie='c={tag}c;max-age=99999';1"); time.sleep(2)
 ui.js("(async()=>{for(const t of [...tabs])if(t.priv)await closeTab(t.id)})()"); time.sleep(3)
@@ -52,6 +72,7 @@ try:
     tp.js(LINK.replace('NAME','torleak')); time.sleep(7); leak={k:dns('torleak-'+k) for k in('dns-prefetch','preconnect','image')}; print('leak',leak); ok('Tor mode: no site name is looked up outside Tor',not any(leak.values()),leak)
     # the strongest attack: a fresh engine without any of Hush's page scripts, asked for our address through WebRTC (STUN over UDP)
     stun="(async()=>{const f=document.createElement('iframe');f.sandbox='allow-scripts allow-same-origin';document.documentElement.append(f);const R=f.contentWindow.RTCPeerConnection||window.RTCPeerConnection;if(!R)return 'no WebRTC';const c=new R({iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun.cloudflare.com:3478'}]});const o=[];c.onicecandidate=e=>e.candidate&&o.push(e.candidate.candidate);c.createDataChannel('x');await c.setLocalDescription(await c.createOffer());await new Promise(r=>setTimeout(r,6000));return o.join('\\n')||'no address found'})()"
+    d,b=grab('https://check.torproject.org/api/ip',120); ok('Tor mode: downloads go through Tor',d and d['state']=='done' and '"IsTor":true' in b,(d,b[:200]))
     v=tp.js(stun,_t=40); note('WebRTC in a Tor page: '+str(v)[:200]); ok('Tor mode: WebRTC can’t reveal an address','srflx' not in str(v),v)
     h=disk('torproject'); note('Tor site named on disk while open: '+str(h[:6]))
     ui.js("setTor(false).then(()=>1)",_t=60); time.sleep(4); ok('the safety net goes away with Tor mode','tun0' not in sh('ip -o link'),sh('ip -o link')[-300:]); q=visit('https://example.com/?after','example.com/?after'); ti=''

@@ -35,6 +35,10 @@ def disk(*words):
             for w in words:
                 if w.encode() in b or w.encode('utf-16-le') in b: hits.append((str(f)[len(L)-5:],w))
     return hits
+# a small extension that marks every page it can see
+X=pathlib.Path(A)/ID/'extensions'/('a'*32); X.mkdir(parents=True,exist_ok=True)
+(X/'manifest.json').write_text(json.dumps({'manifest_version':3,'name':'Marker','version':'1','content_scripts':[{'matches':['<all_urls>'],'js':['m.js'],'run_at':'document_start'}]})); (X/'m.js').write_text("document.documentElement.dataset.ext='1'")
+EXT="document.documentElement.dataset.ext||''"
 os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']='--remote-debugging-port=9333'; ui=start(); ok('the app starts',True); ok('another program can’t open Hush’s debugging port through the environment',not targets(9333))
 ok('encrypted storage is on',ui.js("HUSH_SAFE.on()"))
 ui.js("""(async()=>{localStorage.setItem('hush.notes','SECRETnote');await HUSH_SAFE.flush();await inv('set_setting',{key:'ui.history',value:'on'});await inv('bookmark_add',{title:'SECRETmark',url:'https://secretmark.example/',folder:''});await inv('history_add',{url:'https://secrethist.example/',title:'SECREThist'})})()"""); time.sleep(3)
@@ -44,8 +48,9 @@ h=disk('SECRETnote','SECRETmark','SECREThist','secretmark.example','secrethist.e
 # a normal page
 ui.js("openTab('https://example.com/')"); pg=find(ports,'https://example.com',60); time.sleep(2); a=attack(pg,'normal tab'); note('bridge objects in a page: '+str(a['has']))
 note('engine '+pg.js('navigator.userAgent'))
+pg.js("location.reload();1"); time.sleep(4); pg=find(ports,'https://example.com',60); ok('extensions work in a normal tab',pg.js(EXT)=='1',pg.js(EXT))
 # private tab
-tag='PRIV'+uuid.uuid4().hex[:8]; ui.js(f"openTab('https://example.org/?{tag}',{{priv:true}})"); pv=find(ports,tag,60); time.sleep(2); attack(pv,'private tab')
+tag='PRIV'+uuid.uuid4().hex[:8]; ui.js(f"openTab('https://example.org/?{tag}',{{priv:true}})"); pv=find(ports,tag,60); time.sleep(2); attack(pv,'private tab'); pv.js('location.reload();1'); time.sleep(4); pv=find(ports,tag,60); ok('extensions stay out of private tabs',pv.js(EXT)=='',pv.js(EXT))
 pv.js(f"localStorage.setItem('x','{tag}s');document.cookie='c={tag}c;max-age=99999';1"); time.sleep(2)
 # dns control: a normal page's early lookup is visible in the Windows log
 subprocess.run(['wevtutil','sl','Microsoft-Windows-DNS-Client/Operational','/e:true'],capture_output=True)

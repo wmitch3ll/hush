@@ -49,7 +49,7 @@ cp -R "$ROOT"/src-tauri/android-plugin/res/. "$A/src/main/res/"
 python3 - "$A/src/main/AndroidManifest.xml" <<'PY'
 import re,sys
 p=sys.argv[1]; s=open(p).read()
-perms=["CAMERA","RECORD_AUDIO","MODIFY_AUDIO_SETTINGS","ACCESS_FINE_LOCATION","ACCESS_COARSE_LOCATION","FOREGROUND_SERVICE","FOREGROUND_SERVICE_MEDIA_PLAYBACK","FOREGROUND_SERVICE_REMOTE_MESSAGING","POST_NOTIFICATIONS","WAKE_LOCK","REQUEST_IGNORE_BATTERY_OPTIMIZATIONS","REQUEST_INSTALL_PACKAGES","USE_FULL_SCREEN_INTENT","VIBRATE"]
+perms=["CAMERA","RECORD_AUDIO","MODIFY_AUDIO_SETTINGS","ACCESS_FINE_LOCATION","ACCESS_COARSE_LOCATION","FOREGROUND_SERVICE","FOREGROUND_SERVICE_MEDIA_PLAYBACK","FOREGROUND_SERVICE_DATA_SYNC","FOREGROUND_SERVICE_REMOTE_MESSAGING","POST_NOTIFICATIONS","WAKE_LOCK","REQUEST_IGNORE_BATTERY_OPTIMIZATIONS","REQUEST_INSTALL_PACKAGES","USE_FULL_SCREEN_INTENT","VIBRATE"]
 for x in perms:
     if f'android.permission.{x}"' not in s:
         s=re.sub(r'(<manifest[^>]*>)',r'\1\n    <uses-permission android:name="android.permission.'+x+'" />',s,count=1)
@@ -78,6 +78,9 @@ if "HushWidget" not in s:
     </application>""",1)
 if "HushMessages" not in s:
     s=s.replace("</application>","""        <service android:name="app.hush.browser.HushMessages" android:exported="false" android:foregroundServiceType="remoteMessaging" />
+    </application>""",1)
+if "HushDownloads" not in s:
+    s=s.replace("</application>","""        <service android:name="app.hush.browser.HushDownloads" android:exported="false" android:foregroundServiceType="dataSync" />
     </application>""",1)
 if "HushGuard" not in s:
     s=s.replace("</application>","""        <service android:name="app.hush.browser.HushGuard" android:exported="true" android:permission="android.permission.BIND_VPN_SERVICE">

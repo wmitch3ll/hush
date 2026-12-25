@@ -188,7 +188,7 @@ with sync_playwright() as p:
     pc.evaluate("()=>{const t=tab(cur);t.url='https://example.com/login';window.__forms=JSON.stringify({host:'evil.test',has:true,user:'',pass:''})}"); pump(P,3500)
     cards=lambda:pc.evaluate("()=>POP.map(c=>c.title+' | '+c.action)")
     ok('offers to fill a saved login',any('Sign in to example.com | Fill' in c for c in cards()),cards())
-    pc.evaluate("()=>POP.find(c=>c.id==='vault').onAction()"); pump(P,400); ok('fills only when tapped, with the right login',pc.evaluate('window.__filled')=={'u':'bob','p':'newer-Pass!9'},pc.evaluate('window.__filled'))
+    pc.evaluate("()=>POP.find(c=>c.id==='vault').onAction()"); pump(P,400); ok('fills only when tapped, with the right login',pc.evaluate('window.__filled')=={'u':'bob','p':'newer-Pass!9','h':'example.com'},pc.evaluate('window.__filled'))
     pc.evaluate("()=>{popClear();window.__forms=JSON.stringify({has:true,user:'second@x.com',pass:'Typed-Pass-77'})}"); pump(P,2500)
     pc.evaluate("()=>{window.__forms=JSON.stringify({has:false})}"); pump(P,2500)
     ok('offers to save after signing in',any('Save this login? | Save' in c for c in cards()),cards())

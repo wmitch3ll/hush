@@ -237,7 +237,7 @@ let splitMore=[];
 // Split layout + keep awake + Scenes (saved sets of split tabs, reopened in one go).
 function splitModeSync(){inv('set_split_mode',{mode:pref('split_mode')=='spot'?'spot':'grid',awake:pref('split_awake')!='false'}).catch(()=>{})}
 const scenes=()=>{try{return JSON.parse(pref('scenes')||'[]')}catch(e){return[]}};
-async function sceneSave(){const urls=[cur,split,...splitMore].filter(Boolean).map(i=>tab(i)?.url).filter(u=>/^https?:/.test(u||''));if(urls.length<2)return toast('Open a split view first');
+async function sceneSave(){const urls=[cur,split,...splitMore].filter(Boolean).map(tab).filter(t=>t&&!t.priv&&!t.tor).map(t=>t.url).filter(u=>/^https?:/.test(u||''));if(urls.length<2)return toast(tab(cur)?.priv||tab(split)?.priv?'Private and Tor tabs aren’t saved in scenes':'Open a split view first');
   const name=(prompt('Name this scene',urls.map(u=>hostOf(u).replace(/^www\./,'')).join(' + '))||'').trim().slice(0,40);if(!name)return;
   const l=scenes().filter(x=>x.name!=name);l.unshift({name,urls,mode:pref('split_mode')||'grid'});await setPref('scenes',JSON.stringify(l.slice(0,12)));toast('Scene saved')}
 async function sceneOpen(sc){if(split){split=null;splitMore=[];await inv('set_split',{label:null})}if(sc.mode)await setPref('split_mode',sc.mode);
@@ -351,7 +351,7 @@ T.event.listen('tab-url',({payload:p})=>{const t=tab(p.tab);if(!t)return;t.url=p
   if(p.state=='started'&&!t.tor&&/^https?:/.test(p.url)&&torSite(hostOf(p.url))){torMove(t,p.url);return}
   if(p.state=='finished'&&t.tor)HX.bump('tor');
   if(p.state=='finished'&&p.tab==cur){const n=HX.tabNote.get(p.url);if(n)toast(''+n.slice(0,90))}
-  if(p.state=='finished'){if(!t.priv){const u=p.url;setTimeout(()=>{const x=tab(p.tab);inv('history_add',{url:u,title:(x&&x.url==u&&x.title)||hostOf(u).replace(/^www\./,'')}).catch(()=>{})},1200)}if(!t.priv&&!t.tor&&p.tab==cur)HXBR.seen(p.url,brainA());if(p.tab==cur)try{HM.api.togetherNav(p.url)}catch(e){}saveSession()}
+  if(p.state=='finished'){if(!t.priv){const u=p.url;setTimeout(()=>{const x=tab(p.tab);inv('history_add',{url:u,title:(x&&x.url==u&&x.title)||hostOf(u).replace(/^www\./,'')}).catch(()=>{})},1200)}if(!t.priv&&!t.tor&&p.tab==cur)HXBR.seen(p.url,brainA());if(p.tab==cur&&!t.priv&&!t.tor)try{HM.api.togetherNav(p.url)}catch(e){}saveSession()}
   if(p.tab==cur)$('#load').classList.toggle('on',p.state=='started');draw()});
 // "Always open through Tor": Rust stops the request before it leaves this PC, then the page opens in a Tor tab instead.
 let torMoving='';async function torMove(t,url){if(torMoving==url)return;torMoving=url;setTimeout(()=>torMoving='',4000);
@@ -367,7 +367,7 @@ setInterval(async()=>{const m=+pref('memory_saver');if(!m)return;const cutoff=Da
 const seenBlk={};
 T.event.listen('blocked',({payload:p})=>{const prev=seenBlk[p.tab]||0,d=p.count>=prev?p.count-prev:p.count;seenBlk[p.tab]=p.count;const t=tab(p.tab);if(t&&!t.priv&&d>0)HX.siteHit(hostOf(t.url).replace(/^www\./,''),d);counts[p.tab]=p.count;if(p.tab==cur)draw()});
 T.event.listen('https-failed',({payload:p})=>{if(p.tab==cur){$('#load').classList.remove('on');toast(hostOf(p.url)+' has no secure version')}});
-T.event.listen('download',({payload:p})=>{HX.dl.event(p);draw()});
+T.event.listen('download',({payload:p})=>{const t=tab(p.tab);HX.dl.event(t&&(t.priv||t.tor)?{...p,priv:true}:p);draw()});
 
 // ---------- panels ----------
 let pdfFile=null;function openPdfFile(d){pdfFile=d;openPanel('pdf')}
@@ -505,7 +505,7 @@ const HM=HushMsg({torOn:()=>tabs.some(t=>t.tor),ai:{ready:()=>HX.ai.status()=='r
   togetherBar:(st,cb)=>{const e=$('#tog');if(!st){e.classList.remove('on');e.textContent='';return}e.innerHTML='';const t=document.createElement('span');t.textContent=st.title;e.append(t);
     for(const [l,a] of st.items){const b=document.createElement('button');const ic=l.split(' ')[0];b.textContent=a=='go'?'':ic;b.title=l.slice(ic.length+1)||l;b.setAttribute('aria-label',b.title);b.onclick=()=>cb(a);e.append(b)}e.classList.add('on')}});
 HX.syncTabsSource(()=>tabs.filter(t=>!t.priv).map(t=>({u:t.url,n:t.title})));HX.syncInit(HM);
-HXVA.init({tab:()=>{const t=tab(cur);return overPage()&&t&&/^https?:/.test(t.url)?{id:t.id,url:t.url}:null},query:()=>inv('page_query',{q:'forms'}),fill:it=>inv('page_action',{action:'fill',arg:JSON.stringify({u:it.user,p:it.pass})}),
+HXVA.init({tab:()=>{const t=tab(cur);return overPage()&&t&&/^https?:/.test(t.url)?{id:t.id,url:t.url}:null},query:()=>inv('page_query',{q:'forms'}),fill:(it,h)=>inv('page_action',{action:'fill',arg:JSON.stringify({u:it.user,p:it.pass,h})}),
   show:c=>pop(c),hide:id=>popHide(id),open:()=>openPanel('vault'),toast,murmur:HM.api});
 // Margin Notes: a chip appears when friends left Echo notes on the page you're on.
 function noteDraw(){let n=0;try{const t=tab(cur);if(t&&!t.priv&&/^https?:/.test(t.url))n=EC.notesFor(t.url).length}catch(e){}const b=$('#mnote');b.classList.toggle('on',n>0);b.querySelector('b').textContent=n||''}
@@ -703,8 +703,9 @@ const siteKey=h=>{const p=h.split('.');return p.length>2?p.slice(-2).join('.'):h
 const fpOff=h=>pref('fp_off').split(',').filter(Boolean).some(x=>h==x||h.endsWith('.'+x));
 // Extensions (desktop): install from a Chrome Web Store link; each extension's popup and settings open as a tab.
 async function renderExt(){const p=$('#panel');let list=[];try{list=await inv('extension_list')}catch(e){}
-  p.innerHTML=`<h2>Extensions ${closeBtn}</h2><p style="color:var(--mute);margin:-8px 0 12px">Paste a link from the Chrome Web Store (chromewebstore.google.com). Extensions can see the pages you visit, so only add ones you trust.</p>
+  p.innerHTML=`<h2>Extensions ${closeBtn}</h2><p style="color:var(--mute);margin:-8px 0 12px">Paste a link from the Chrome Web Store (chromewebstore.google.com). Extensions can see the pages you visit, so only add ones you trust. They don’t run in private or Tor tabs.</p>
   <div class=row><input class=txt id=x-url placeholder="https://chromewebstore.google.com/detail/…" style="margin:0"><button class=btn id=x-add>Add</button></div>
+  ${list.length?'<div class=row><div><b>Updates</b><small>Extensions don’t update by themselves. This asks Google for the newest version of each one.</small></div><button class=btn id=x-upd>Update all</button></div>':''}
   <div class=chips style="margin:8px 0 4px">${[['Bitwarden','nngceckbapebfimnlniiiahkandclblb'],['Dark Reader','eimadpbcbfnmbkopoojfekhnkhdbieeh'],['SponsorBlock','mnjggcdmjocbbbhaepdhchncahnbgone'],['Return YouTube Dislike','gebbhagfogifgggkldgodflihgfeippi']]
     .map(([n,id])=>`<button data-sugg=${id}>${n}</button>`).join('')}</div>
   ${list.length?list.map(x=>row(`<b>${esc(x.name||x.id)}</b>`,'Version '+esc(x.version||'?'),`<div class=acts style="display:flex;gap:6px">${x.popup?`<button class=btn data-open="chrome-extension://${x.id}/${esc(x.popup)}">Open</button>`:''}${x.options?`<button class=btn data-open="chrome-extension://${x.id}/${esc(x.options)}">Settings</button>`:''}<button class=btn data-rm=${x.id}>Remove</button></div>`)).join('')
@@ -712,6 +713,7 @@ async function renderExt(){const p=$('#panel');let list=[];try{list=await inv('e
   <p style="color:var(--mute);font-size:12px;margin-top:10px">New extensions start working in tabs you open after adding them. Restart Hush if one doesn’t appear.</p>`;
   const add=async v=>{if(!v)return;$('#x-add').textContent='Adding…';try{const r=await inv('extension_install',{input:v});toast('Added '+(r.name||'extension'))}catch(e){toast(String(e))}renderExt()};
   $('#x-add').onclick=()=>add($('#x-url').value.trim());$('#x-url').onkeydown=e=>{if(e.key=='Enter')$('#x-add').click()};
+  const ub=$('#x-upd');if(ub)ub.onclick=async()=>{ub.disabled=true;ub.textContent='Updating…';let n=0,bad=0;for(const x of list){try{const r=await inv('extension_install',{input:x.id});if(r.version!=x.version)n++}catch(e){bad++}}toast(n?`Updated ${n} — restart Hush to use ${n>1?'them':'it'}`:bad?'Couldn’t check right now':'All extensions are up to date');renderExt()};
   p.querySelectorAll('[data-sugg]').forEach(b=>b.onclick=()=>add(b.dataset.sugg));
   p.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>openTab(b.dataset.open));
   p.querySelectorAll('[data-rm]').forEach(b=>b.onclick=async()=>{await inv('extension_remove',{id:b.dataset.rm});toast('Removed — restart Hush to unload it completely');renderExt()});wire(p)}

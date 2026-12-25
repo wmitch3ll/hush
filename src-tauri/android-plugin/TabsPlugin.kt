@@ -57,6 +57,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         var box: SwipeRefreshLayout? = null   // pull-to-refresh container around the WebView
         /** Current page URL, readable from WebView's network thread (WebView methods like getUrl() are UI-thread only). */
         @Volatile var page: String = url
+        var auto = 0   // downloads started since you last touched the page
     }
     private val tabs = LinkedHashMap<String, Tab>()
     private var active: String? = null
@@ -125,9 +126,40 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             override fun onAuthenticationError(code: Int, msg: CharSequence) { if (!done) { done = true; i.resolve(JSObject().put("ok", false).put("available", true)) } }
         }).authenticate(androidx.biometric.BiometricPrompt.PromptInfo.Builder().setTitle("Unlock Hush").setSubtitle("Murmur & Echo")
             .setAllowedAuthenticators(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK).setNegativeButtonText("Use PIN").build()) } }
-    /** Privacy curtain: while Murmur/Echo is open, block screenshots and the recent-apps thumbnail. */
-    @Command fun secure(i: Invoke) { val on = i.parseArgs(SecureArgs::class.java).on
-        act.runOnUiThread { if (on) act.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) else act.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE); i.resolve() } }
+    /** Privacy curtain. `on`: Murmur, Echo or the Vault is open: no screenshots, no recent-apps picture. `hide`: a private or Tor page: no recent-apps picture. */
+    @Command fun secure(i: Invoke) { val a = i.parseArgs(SecureArgs::class.java); val f = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        act.runOnUiThread { val own = Build.VERSION.SDK_INT >= 33
+            if (a.on || (a.hide && !own)) act.window.addFlags(f) else act.window.clearFlags(f)
+            if (own) try { act.setRecentsScreenshotEnabled(!(a.on || a.hide)) } catch (e: Throwable) {}
+            i.resolve() } }
+    // ---------- The Vault's master password, if you ask for fingerprint unlock. Locked with a key that the phone's secure hardware
+    // uses only right after a strong fingerprint / face check, and destroys when a new finger is added. ----------
+    private val oaep = javax.crypto.spec.OAEPParameterSpec("SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA1, javax.crypto.spec.PSource.PSpecified.DEFAULT)
+    private val rsa = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding"
+    private fun ks() = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    private fun bioForget() { vault.edit().remove("bio-pw").remove("vault-pw").commit(); try { ks().deleteEntry("hush-vault-bio") } catch (e: Throwable) {} }
+    @Command fun bioDel(i: Invoke) { bioForget(); i.resolve() }
+    @Command fun bioSave(i: Invoke) { val v = i.parseArgs(CopyArgs::class.java).value.toByteArray(Charsets.UTF_8)
+        try { bioForget(); if (v.isEmpty() || v.size > 190) return i.reject("That password is too long for fingerprint unlock")
+            val g = java.security.KeyPairGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")
+            g.initialize(android.security.keystore.KeyGenParameterSpec.Builder("hush-vault-bio", android.security.keystore.KeyProperties.PURPOSE_DECRYPT).setKeySize(2048)
+                .setDigests(android.security.keystore.KeyProperties.DIGEST_SHA256, android.security.keystore.KeyProperties.DIGEST_SHA1).setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+                .setUserAuthenticationRequired(true).setInvalidatedByBiometricEnrollment(true).build())
+            val pub = java.security.KeyFactory.getInstance("RSA").generatePublic(java.security.spec.X509EncodedKeySpec(g.generateKeyPair().public.encoded))
+            val c = javax.crypto.Cipher.getInstance(rsa); c.init(javax.crypto.Cipher.ENCRYPT_MODE, pub, oaep)
+            vault.edit().putString("bio-pw", android.util.Base64.encodeToString(c.doFinal(v), android.util.Base64.NO_WRAP)).commit(); i.resolve()
+        } catch (e: Throwable) { bioForget(); i.reject("Add a fingerprint or secure face unlock in Android’s settings first") } }
+    @Command fun bioLoad(i: Invoke) { act.runOnUiThread { val none = { gone: Boolean -> i.resolve(JSObject().put("ok", false).put("gone", gone)) }
+        try { val enc = vault.getString("bio-pw", null); val key = ks().getKey("hush-vault-bio", null) as? java.security.PrivateKey; val fa = act as? androidx.fragment.app.FragmentActivity
+            if (enc == null || key == null || fa == null) return@runOnUiThread none(true)
+            val c = javax.crypto.Cipher.getInstance(rsa); c.init(javax.crypto.Cipher.DECRYPT_MODE, key, oaep); var done = false
+            androidx.biometric.BiometricPrompt(fa, ContextCompat.getMainExecutor(act), object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(r: androidx.biometric.BiometricPrompt.AuthenticationResult) { if (done) return; done = true
+                    try { i.resolve(JSObject().put("ok", true).put("value", String(r.cryptoObject!!.cipher!!.doFinal(android.util.Base64.decode(enc, android.util.Base64.NO_WRAP)), Charsets.UTF_8))) } catch (e: Throwable) { bioForget(); none(true) } }
+                override fun onAuthenticationError(code: Int, msg: CharSequence) { if (!done) { done = true; none(false) } }
+            }).authenticate(androidx.biometric.BiometricPrompt.PromptInfo.Builder().setTitle("Open your Vault").setAllowedAuthenticators(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG).setNegativeButtonText("Use password").build(),
+                androidx.biometric.BiometricPrompt.CryptoObject(c))
+        } catch (e: Throwable) { bioForget(); none(true) } } }
     // ---------- Murmur chat bubble: a floating head over the page when a message arrives. Drag it anywhere;
     // tap to open the chat; drag it to the bottom to dismiss. ----------
     private var bubble: android.widget.TextView? = null
@@ -247,7 +279,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                     "size" -> floatW = dragStart[2] + (q("dw") * k).toInt() }
                 render()
                 if (u.host == "drop") emit("float", JSObject().apply { put("a", "moved"); put("x", floatX); put("y", floatY); put("w", floatW) }) } } }
-    private var torOn = false
+    private var torOn = false; private var torPort = 0
     private val NO_RTC_JS = "(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport','PublicKeyCredential','AuthenticatorResponse'])try{delete window[k];Object.defineProperty(window,k,{value:undefined})}catch(e){}const D=['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport'];const st=w=>{try{for(const k of D)if(w[k]!==undefined){delete w[k];Object.defineProperty(w,k,{value:undefined})}for(let i=0;i<w.length;i++)st(w[i])}catch(e){}};const sw=()=>st(window);addEventListener('load',sw,true);new MutationObserver(sw).observe(document,{childList:true,subtree:true});for(const k of ['contentWindow','contentDocument'])try{const d=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,k);Object.defineProperty(HTMLIFrameElement.prototype,k,{...d,get(){sw();return d.get.call(this)}})}catch(e){}try{Object.defineProperty(Navigator.prototype,'credentials',{get(){return undefined},configurable:false})}catch(e){}})();"
     /** Tor mode: route every tab through Hush's local Tor proxy (whole app), or back to a direct connection. */
     // ---- Tor mode's safety net (HushGuard): Android asks once for permission, because it uses the VPN interface.
@@ -273,7 +305,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         // Without this, WebRTC (which goes around the proxy) couldn't be switched off in pages.
         if (a.on && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) { i.reject("This phone's WebView is too old for Tor mode — update Android System WebView"); return }
         val pc = androidx.webkit.ProxyController.getInstance(); val ex = java.util.concurrent.Executor { act.runOnUiThread(it) }
-        val done = Runnable { guard(a.on) { guarded -> torOn = a.on
+        val done = Runnable { guard(a.on) { guarded -> torOn = a.on; torPort = if (a.on) a.port else 0
             // Recreate open tabs so every page (and its WebRTC removal) uses the new route; nothing is reused across.
             tabs.values.forEach { t -> t.wv?.let { w -> (w.parent as? ViewGroup)?.removeView(w); if (!a.on) w.clearCache(true); w.destroy() }; t.wv = null }
             // Pages opened in Tor mode live in their own throw-away profile, so your normal sign-ins are neither used nor lost.
@@ -294,6 +326,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         super.load(webView)
         chrome = webView
         try { Native.guardInit(HushGuard::class.java) } catch (e: Throwable) {}
+        vault.edit().remove("vault-pw").apply()   // older versions kept the Vault's master password under a key that needed no fingerprint
         HushGuard.lost = { act.runOnUiThread { if (torOn) emit("guardLost", JSObject()) } }
         try { Native.setDiskKey(diskKey()) } catch (e: Throwable) {}   // before the app reads its files
         if (posPrefs.getInt("v", 1) != 2) posPrefs.edit().clear().putInt("v", 2).apply()   // older versions kept page addresses here in the clear
@@ -481,6 +514,9 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
      *  when you switch apps, and the page's video engine pauses itself. While Background play is on, a tab that is
      *  playing keeps being told it's visible, so nothing pauses. Closing Hush still stops everything. */
     private inner class TabView(val tab: Tab) : WebView(act) {
+        /** What you type in private and Tor tabs must not turn up as a keyboard suggestion later. */
+        override fun onCreateInputConnection(o: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection? { val c = super.onCreateInputConnection(o)
+            if ((tab.priv || torOn) && Build.VERSION.SDK_INT >= 26) o.imeOptions = o.imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING; return c }
         override fun onWindowVisibilityChanged(visibility: Int) {
             super.onWindowVisibilityChanged(if (visibility != View.VISIBLE && bgPlay && inBg && (tab.audio || tab.id in panes() || tab.id == active)) View.VISIBLE else visibility) }
     }
@@ -532,7 +568,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             // The page's own icon (small PNG): filed under the site that really sent it (never from private tabs).
             WebViewCompat.addWebMessageListener(w, "hushFav", setOf("*")) { _, msg, _, main, _ -> if (!main || t.priv || torOn) return@addWebMessageListener
                 val d = msg.data ?: return@addWebMessageListener; val n = d.indexOf('\n'); if (n < 1 || d.length > 16000) return@addWebMessageListener
-                val h = d.substring(0, n).removePrefix("www."); val ph = Uri.parse(t.page).host?.removePrefix("www.") ?: return@addWebMessageListener
+                val h = d.substring(0, n).removePrefix("www."); val ph = Uri.parse(t.url).host?.removePrefix("www.") ?: return@addWebMessageListener
                 if (h == ph && d.startsWith("data:image/png;base64,", n + 1)) emit("favicon", JSObject().apply { put("host", h); put("data", d.substring(n + 1)) }) }
             WebViewCompat.addWebMessageListener(w, "hushPos", setOf("*")) { _, msg, _, main, _ -> if (main && !t.priv && !torOn) msg.data?.let { posSave(it) } }
         } catch (e: Throwable) {}
@@ -559,8 +595,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                     // Element picker result (Boosts → zap): only accepted for the site this tab is on.
                     "hush-pick" -> { if (pickId != t.id || System.currentTimeMillis() - pickAt > 180_000) return true   // only while the picker you started in this tab is open
                         pickId = null; val host = r.url.getQueryParameter("host") ?: ""; val sel = r.url.getQueryParameter("sel") ?: ""
-                        if (host.isNotEmpty() && sel.isNotEmpty() && host == Uri.parse(t.page).host) {
-                            if (r.url.host == "watch") emit("watchPick", JSObject().apply { put("url", t.page); put("sel", sel); put("text", r.url.getQueryParameter("text") ?: "") })
+                        if (host.isNotEmpty() && sel.isNotEmpty() && host == Uri.parse(t.url).host) {
+                            if (r.url.host == "watch") emit("watchPick", JSObject().apply { put("url", t.url); put("sel", sel); put("text", r.url.getQueryParameter("text") ?: "") })
                             else emit("pick", JSObject().apply { put("host", host); put("sel", sel) }) }; true }
                     // Two-finger gestures and the quick wheel (tools.js): only a short shape / action id is passed on.
                     // Keep-playing guard: a video that was playing got paused while Hush is in the background.
@@ -578,7 +614,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                     // harden.js: a link to another site that wanted a new window → Hush opens it in a background tab.
                     // harden.js on console.groq.com: hand a freshly made Groq key to the assistant (only from Groq's own site).
                     "hush-groq" -> { val k = r.url.getQueryParameter("k") ?: ""
-                        if (Uri.parse(t.page).host == "console.groq.com" && k.startsWith("gsk_") && k.length < 200 && k.all { it.isLetterOrDigit() || it == '_' })
+                        if (Uri.parse(t.url).host == "console.groq.com" && k.startsWith("gsk_") && k.length < 200 && k.all { it.isLetterOrDigit() || it == '_' })
                             emit("groqKey", JSObject().apply { put("key", k); put("id", t.id) }); true }
                     "hush-peek" -> { if (!r.hasGesture()) return true   // a real tap, not a script
                         val u = r.url.getQueryParameter("u") ?: ""; if (u.startsWith("https://") || u.startsWith("http://")) emit("linkTab", JSObject().apply { put("url", u); put("id", t.id) }); true }
@@ -588,6 +624,11 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                         else if (h.length in 1..4 && h.all { it in "lrudt" }) emit("gesture", JSObject().apply { put("g", h.uppercase()) }); true }
                     "http" -> { v.loadUrl(r.url.toString().replaceFirst("http://", "https://")); true }  // HTTPS-first
                     "https" -> { if (r.isForMainFrame && t.page.isNotEmpty() && Uri.parse(t.page).host?.removePrefix("www.") != r.url.host?.removePrefix("www.") && try { Native.shouldBlock(r.url.toString(), t.page, "popup") } catch (e: Throwable) { false }) { emit("popupBlocked", JSObject().apply { put("url", r.url.toString()) }); return true }
+                        // Android doesn't show redirects to shouldInterceptRequest. A redirect to an always-through-Tor, dangerous or focus-blocked site
+                        // is stopped here, before anything is sent, and opened afresh so that the checks there apply.
+                        if (r.isForMainFrame && r.isRedirect) try { val to = r.url.toString()
+                            if ((!torOn && Native.torSite(to)) || Native.danger(to) || Native.focusBlock(to)) { v.loadUrl(to); return true }
+                            t.page = to; if (torOn) Native.torVisit(r.url.host ?: "") } catch (e: Throwable) {}
                         if (r.isForMainFrame) try { val ok = Native.jsAllowed(r.url.toString()); if (v.settings.javaScriptEnabled != ok) v.settings.javaScriptEnabled = ok } catch (e: Throwable) {}; false }
                     "about", "data", "blob" -> false
                     else -> true   // intent:, file:, javascript:, market:, custom app schemes — refused
@@ -655,15 +696,15 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                 fsView?.let { (it.parent as? ViewGroup)?.removeView(it) }; fsView = null; fsCb = null; bars(true); autoPip(false) }
         }
         // Split screen: touching a pane gives it the sound (native, so it works on any site and on fullscreen video).
-        w.setOnTouchListener { _, e -> if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) paneTouched(t.id); false }
+        w.setOnTouchListener { _, e -> if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) { t.auto = 0; paneTouched(t.id) }; false }
         w.setDownloadListener { url, ua, cd, mime, _ ->
           val pdf = (mime ?: "").contains("pdf", true) || (Uri.parse(url).path ?: "").endsWith(".pdf", true)
           // PDFs open in Hush's own viewer (the chrome decides; "Save" there calls downloadUrl). Not for private or Tor tabs.
           if (!t.priv && pdf && !torOn && url.startsWith("https://")) emit("pdf", JSObject().apply { put("url", url); put("name", URLUtil.guessFileName(url, cd, mime)); put("ua", ua ?: ""); put("cookie", cookiesOf(w).getCookie(url) ?: "") })
           // Android's own download service can't use Tor, so in Tor mode a download would show the site your real address.
-          else if (torOn) emit("download", JSObject().apply { put("name", URLUtil.guessFileName(url, cd, mime)); put("state", "failed"); put("error", "downloads are off in Tor mode — they would bypass Tor") })
-          else if (!t.priv) download(url, ua, cd, mime, cookiesOf(w).getCookie(url)) else emit("download", JSObject().apply {
-            put("name", URLUtil.guessFileName(url, cd, mime)); put("state", "failed"); put("error", "downloads are off in private tabs") }) }
+          // A page may start a few downloads by itself; after that it has to wait for you to touch it again.
+          else if (++t.auto > 3) { if (t.auto == 4) emit("download", JSObject().apply { put("name", "This page"); put("state", "failed"); put("error", "tried to download many files by itself — blocked") }) }
+          else download(url, ua, cd, mime, cookiesOf(w), t.priv || torOn) }
         w.setFindListener { index, count, done -> if (done) emit("find", JSObject().apply { put("index", if (count == 0) 0 else index + 1); put("count", count) }) }
         // Long-press a link or image: let the chrome UI show its own menu (open in new tab, copy, share...).
         w.setOnLongClickListener {
@@ -760,9 +801,9 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         if (dlNames.isNotEmpty()) act.window.decorView.postDelayed(dlTick, 700) }
     @InvokeArg class DlArgs { var id: String = "" }
     /** Open a finished download with the app that handles its type. */
-    @InvokeArg class UrlArgs { var url: String = ""; var ua: String = "" }
+    @InvokeArg class UrlArgs { var url: String = ""; var ua: String = ""; var sha: String = "" }
     /** Save a link to Downloads (used by the PDF viewer's Save button). */
-    @Command fun downloadUrl(i: Invoke) { val a = i.parseArgs(UrlArgs::class.java); if (torOn) return i.reject("Downloads are off in Tor mode — they would bypass Tor"); act.runOnUiThread { download(a.url, a.ua, null, if (a.url.contains(".pdf", true)) "application/pdf" else null, cookiesOf(active?.let { tabs[it]?.wv }).getCookie(a.url)); i.resolve() } }
+    @Command fun downloadUrl(i: Invoke) { val a = i.parseArgs(UrlArgs::class.java); act.runOnUiThread { val t = active?.let { tabs[it] }; download(a.url, a.ua, null, if (a.url.contains(".pdf", true)) "application/pdf" else null, cookiesOf(t?.wv), t?.priv == true || torOn); i.resolve() } }
     /** Is Hush exempt from battery optimization? Without it Android may freeze the app and delay Murmur messages and game alerts. */
     @Command fun batteryState(i: Invoke) { val pm = act.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
         i.resolve(JSObject().put("ok", pm.isIgnoringBatteryOptimizations(act.packageName))) }
@@ -770,7 +811,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     @Command fun batteryExempt(i: Invoke) { try { act.startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + act.packageName))); i.resolve() }
         catch (e: Throwable) { try { act.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); i.resolve() } catch (e2: Throwable) { i.reject("Couldn’t open the setting") } } }
     /** In-app update: download Hush's own release APK (same signing key, so Android installs it over this app), then open the system installer. */
-    @Command fun installApk(i: Invoke) { val u = i.parseArgs(UrlArgs::class.java).url
+    @Command fun installApk(i: Invoke) { val ua = i.parseArgs(UrlArgs::class.java); val u = ua.url
+        if (!Regex("^[0-9a-f]{64}$").matches(ua.sha)) return i.reject("Couldn’t confirm this update with GitHub")
         if (!Regex("^https://github\\.com/wmitch3ll/hush/releases/download/[\\w.-]+/[\\w.-]+\\.apk$").matches(u)) return i.reject("Not a Hush release link")
         act.runOnUiThread { try {
             if (Build.VERSION.SDK_INT >= 26 && !act.packageManager.canRequestPackageInstalls()) {
@@ -785,7 +827,11 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                 if (intent?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) != id) return
                 try { act.unregisterReceiver(this) } catch (e: Throwable) {}
                 try { val q = m.query(DownloadManager.Query().setFilterById(id)); val ok = q.use { it.moveToFirst() && it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL }
-                    val uri = if (ok) m.getUriForDownloadedFile(id) else null
+                    // It must be exactly the file GitHub lists for this release (Android itself also checks that it is signed with Hush's key).
+                    val f = java.io.File(act.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Hush-update.apk")
+                    val same = ok && java.security.MessageDigest.getInstance("SHA-256").let { d -> f.inputStream().use { s -> val b = ByteArray(1 shl 16); while (true) { val n = s.read(b); if (n < 0) break; d.update(b, 0, n) } }; d.digest().joinToString("") { "%02x".format(it) } } == ua.sha
+                    if (ok && !same) f.delete()
+                    val uri = if (same) m.getUriForDownloadedFile(id) else null
                     if (uri == null) { emit("update", JSObject().apply { put("state", "failed") }); return }
                     act.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
                     emit("update", JSObject().apply { put("state", "ready") })
@@ -793,18 +839,34 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             ContextCompat.registerReceiver(act, rx, android.content.IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), ContextCompat.RECEIVER_EXPORTED)
             i.resolve(JSObject().put("id", id.toString()))
         } catch (e: Throwable) { i.reject("Couldn’t start the update") } } }
-    @Command fun downloadOpen(i: Invoke) { val id = i.parseArgs(DlArgs::class.java).id.toLongOrNull() ?: return i.reject("bad id")
+    @Command fun downloadOpen(i: Invoke) { val raw = i.parseArgs(DlArgs::class.java).id
+        if (raw.startsWith("m")) { val u = Downloader.uriOf(raw) ?: return i.reject("bad id"); act.runOnUiThread { try {
+            act.contentResolver.openFileDescriptor(u, "r")?.close() ?: return@runOnUiThread i.reject("File is gone")
+            act.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, act.contentResolver.getType(u) ?: "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)); i.resolve() }
+            catch (e: java.io.FileNotFoundException) { i.reject("File is gone") } catch (e: Throwable) { i.reject("No app can open this file") } }; return }
+        val id = raw.toLongOrNull() ?: return i.reject("bad id")
         act.runOnUiThread { try { val m = dm(); val u = m.getUriForDownloadedFile(id) ?: return@runOnUiThread i.reject("File is gone")
             val intent = Intent(Intent.ACTION_VIEW).setDataAndType(u, m.getMimeTypeForDownloadedFile(id) ?: "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             act.startActivity(intent); i.resolve() } catch (e: Throwable) { i.reject("No app can open this file") } } }
-    @Command fun downloadCancel(i: Invoke) { val id = i.parseArgs(DlArgs::class.java).id.toLongOrNull() ?: return i.reject("bad id")
+    @Command fun downloadCancel(i: Invoke) { val raw = i.parseArgs(DlArgs::class.java).id; if (raw.startsWith("m")) { Downloader.cancel(raw); return i.resolve() }
+        val id = raw.toLongOrNull() ?: return i.reject("bad id")
         act.runOnUiThread { try { dm().remove(id); dlNames.remove(id); emit("download", JSObject().apply { put("id", id.toString()); put("state", "cancelled") }) } catch (e: Throwable) {}; i.resolve() } }
     /** Android's own Downloads screen. */
     @Command fun downloadsApp(i: Invoke) { act.runOnUiThread { try { act.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Throwable) {}; i.resolve() } }
-    private fun download(url: String, ua: String?, cd: String?, mime: String?, cookie: String?) {
-        val name = URLUtil.guessFileName(url, cd, mime)
+    /** `quiet`: from a private or Tor tab, so the app keeps no record of it. */
+    private fun download(url: String, ua: String?, cd: String?, mime: String?, jar: CookieManager, quiet: Boolean) {
+        val name = Downloader.cleanName(URLUtil.guessFileName(url, cd, mime))
         try {
             if (!url.startsWith("https://")) throw IllegalArgumentException("only https downloads")
+            if (Downloader.supported()) {
+                if (Downloader.jobs.size >= 8) throw IllegalArgumentException("too many downloads at once")
+                val j = Downloader.start(act, url, name, mime, ua ?: "", if (torOn) torPort else 0, { u -> jar.getCookie(u) }) { j, state, why ->
+                    act.runOnUiThread { emit("download", JSObject().apply { put("id", j.id); put("name", j.name); put("state", state); put("bytes", j.bytes); put("total", j.total); put("priv", quiet); why?.let { put("error", it) } }) } }
+                emit("download", JSObject().apply { put("id", j.id); put("name", name); put("state", "started"); put("url", url); put("mime", mime ?: ""); put("priv", quiet) })
+                return }
+            // Android 9 and older: only the system's own service can save to Downloads.
+            if (quiet) throw IllegalArgumentException("downloads from private tabs and Tor mode need Android 10 or newer")
+            val cookie = jar.getCookie(url)
             val req = DownloadManager.Request(Uri.parse(url)).apply {
                 setMimeType(mime); addRequestHeader("User-Agent", ua ?: "")
                 cookie?.let { addRequestHeader("Cookie", it) }
@@ -1233,7 +1295,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
 
     @InvokeArg class PickArgs { var mode: String = "" }
     @InvokeArg class BubbleArgs { var show: Boolean = false; var text: String = ""; var color: String = "" }
-    @InvokeArg class SecureArgs { var on: Boolean = false }
+    @InvokeArg class SecureArgs { var on: Boolean = false; var hide: Boolean = false }
     @InvokeArg class SecretArgs { var name: String = ""; var value: String = "" }
     @InvokeArg class MediaArgs { var id: String = ""; var action: String = "" }
     @InvokeArg class FloatArgs { var id: String = ""; var x: Int = -1; var y: Int = -1; var w: Int = 0; var stop: Boolean = true }
