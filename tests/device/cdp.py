@@ -20,8 +20,8 @@ class Page:
             if r.get('id')==i:
                 if 'error' in r: raise RuntimeError(r['error'])
                 return r['result']
-    def js(s,code,_t=60):
-        r=s.call('Runtime.evaluate',_t=_t,expression=code,awaitPromise=True,returnByValue=True,userGesture=True)
+    def js(s,code,_t=60,tap=True):
+        r=s.call('Runtime.evaluate',_t=_t,expression=code,awaitPromise=True,returnByValue=True,userGesture=tap)
         if 'exceptionDetails' in r: raise RuntimeError(json.dumps(r['exceptionDetails'])[:600])
         return r['result'].get('value')
     def close(s):

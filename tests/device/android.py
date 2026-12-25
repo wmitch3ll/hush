@@ -29,7 +29,7 @@ LINK="(()=>{for(const r of ['dns-prefetch','preconnect']){const l=document.creat
 pg.js(LINK.replace('NAME','ctl')); time.sleep(6); note('normal tab lookups on the network: '+str({r:dns('ctl-'+r) for r in('dns-prefetch','preconnect','image')})); ok('the network recording works',dns('ctl-image'))
 pg.js("window.scrollTo(0,50);1")
 ui.js(f"go('https://login.{LISTED}/')"); dp=find(ports,LISTED,40); time.sleep(2); ok('a dangerous site is replaced by a warning','looks dangerous' in dp.js('document.body.innerText'),dp.js('document.body.innerText')[:200]); ok('and never contacted',not dns(LISTED.split('.')[0]))
-dp.js("location.href='hush-danger://open';1"); time.sleep(2); ok('a script can’t press “Open it anyway”',True if 'looks dangerous' in find(ports,LISTED,20).js('document.body.innerText') else False)
+dp.js("location.href='hush-danger://open';1",tap=False); time.sleep(2); ok('a script can’t press “Open it anyway”',True if 'looks dangerous' in find(ports,LISTED,20).js('document.body.innerText') else False)
 # private tab
 tag='PRIV'+uuid.uuid4().hex[:8]; ui.js("newTab(true);1"); pv=visit(f'https://example.org/?{tag}',tag); time.sleep(2); attack(pv,'private tab'); pv.js(f"localStorage.setItem('x','{tag}s');document.cookie='c={tag}c;max-age=99999';1"); time.sleep(2)
 ui.js("(async()=>{for(const t of [...tabs])if(t.priv)await closeTab(t.id)})()"); time.sleep(3)

@@ -1,7 +1,7 @@
 # Runs the real app: Hush for Windows on a Windows machine, and the Android app in an emulator. Attacks both over the real Tor network.
 name: device-tests
 on:
-  push: { branches: [device-tests] }
+  push: { branches: [device-tests, main] }
   workflow_dispatch:
   schedule: [{ cron: "41 5 * * 3" }]   # weekly: engines and the Tor network change without us
 permissions: { contents: read }

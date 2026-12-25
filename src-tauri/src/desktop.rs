@@ -11,6 +11,14 @@ const WV2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProt
 /// Only for .github/workflows/device-tests.yml: lets the test connect to the pages. Never part of a build that ships.
 #[cfg(feature = "device-tests")]
 const WV2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,UserAgentClientHint --enable-features=OverlayScrollbar --autoplay-policy=no-user-gesture-required --remote-debugging-port=0";
+/// Browser arguments for Tor tabs. The proxy MUST be in here: on Windows, wry ignores `proxy_url` as soon as any arguments are given
+/// (up to build 151 Tor tabs connected directly because of that). The resolver rule is the safety net: without the proxy no name resolves, so nothing loads.
+fn tor_args(port: u16) -> String {
+    format!("{WV2_ARGS} --proxy-server=socks5://127.0.0.1:{port} --proxy-bypass-list=<-loopback> --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1\" \
+--force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp --lang=en-US --accept-lang=en-US,en")
+}
+#[cfg(test)]
+mod tor_tests { #[test] fn tor_tabs_carry_the_proxy_themselves() { let a = super::tor_args(4321); assert!(a.contains(" --proxy-server=socks5://127.0.0.1:4321 ") && a.contains("MAP * ~NOTFOUND")); } }
 use std::path::{Path, PathBuf};
 use tauri::{webview::{DownloadEvent, PageLoadEvent, WebviewBuilder}, window::WindowBuilder, AppHandle, Emitter, LogicalPosition,
             LogicalSize, Manager, WebviewUrl, Window};
@@ -36,6 +44,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             // Tauri's file-drop handler swallows HTML drag & drop on Windows; we need it for reordering tabs/shortcuts.
             .disable_drag_drop_handler(),
         LogicalPosition::new(-4000.0, 0.0), LogicalSize::new(1.0, 1.0))?;
+    #[cfg(windows)]
+    if let Some(c) = win.app_handle().get_webview("chrome") { crate::intercept_win::quiet(&c, false); }   // the engine's own history goes at every start
     let w2 = win.clone();
     win.on_window_event(move |e| match e {
         tauri::WindowEvent::Resized(_) => relayout(&w2),
@@ -794,7 +804,7 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
         Some(port) => builder
             .proxy_url(format!("socks5://127.0.0.1:{port}").parse().map_err(|e: url::ParseError| e.to_string())?)
             .data_directory(app.path().app_data_dir().map_err(|e| e.to_string())?.join("tor-profile"))
-            .additional_browser_args(&format!("{}{}", "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,UserAgentClientHint --enable-features=OverlayScrollbar --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp --lang=en-US --accept-lang=en-US,en --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1\"", if cfg!(feature = "device-tests") { " --remote-debugging-port=0" } else { "" }))
+            .additional_browser_args(&tor_args(port))
             .browser_extensions_enabled(false)
             .initialization_script_for_all_frames("(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport','PublicKeyCredential','AuthenticatorResponse'])try{delete window[k];Object.defineProperty(window,k,{value:undefined})}catch(e){}try{Object.defineProperty(Navigator.prototype,'credentials',{get(){return undefined},configurable:false})}catch(e){}})();"),
         None => { let sp = SPACE.lock().clone();
