@@ -15,6 +15,9 @@ You'll get an answer within a few days.
 - **Tor tabs** send everything through Tor. On Windows, name lookups outside Tor are refused by the engine itself. On Android a
   local VPN interface drops everything Hush sends except the Tor connection (if you give the permission it asks for).
   Hush is not Tor Browser: a site can still tell that you use Hush.
+- **Always-through-Tor sites** are never contacted outside Tor: not by redirect, not as part of another page. (Android's engine may
+  still look up such a name if another page asks for that early.)
+- **Downloads on Android** (10 and newer) are done by Hush itself, through Tor in Tor mode, and cookies go only to the site they belong to.
 - **Stored data is encrypted** with a key kept by the operating system (Windows DPAPI, Android Keystore).
   Cookies and the web engine's own cache are not covered by this.
 
