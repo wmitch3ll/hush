@@ -60,7 +60,7 @@ fm=subprocess.run(['powershell','-sta','-c',"Add-Type -A System.Windows.Forms;[W
 print('starting Tor…',flush=True); t0=time.time()
 try:
     ui.js("inv('tor_start').then(p=>'port '+p)",_t=200); note(f'Tor connected in {time.time()-t0:.0f} s')
-    ui.js("openTab('https://check.torproject.org/',{tor:true})",_t=60); tp=find(ports,'check.torproject.org',90,"document.readyState==='complete'"); time.sleep(3)
+    ui.js("openTab('https://check.torproject.org/',{tor:true})",_t=60); tp=find(ports,'check.torproject.org',90,"location.host==='check.torproject.org'&&document.body.innerText.length>40"); time.sleep(3)
     ok('a Tor tab really goes through Tor','Congratulations' in tp.js('document.title+document.body.innerText'),tp.js('document.title'))
     attack(tp,'Tor tab'); r=json.loads(tp.js(TOR,_t=60)); print(json.dumps(r),flush=True)
     for w in('page','frame','worker'):
@@ -70,7 +70,7 @@ try:
     hdr=tp.js("fetch('https://check.torproject.org/api/ip').then(r=>r.text())"); note('Tor check: '+str(hdr)[:80])
 except Exception as e: ok('Tor tests ran',False,e)
 try:
-    ui.js("openTab('https://api.ipify.org/?format=json',{tor:true})"); q=find(ports,'api.ipify.org',90,"document.readyState==='complete'"); note('second Tor site sees: '+str(q.js('document.body.innerText'))[:80])
+    ui.js("openTab('https://api.ipify.org/?format=json',{tor:true})"); q=find(ports,'api.ipify.org',90,"location.host==='api.ipify.org'&&document.body.innerText.length>5"); note('second Tor site sees: '+str(q.js('document.body.innerText'))[:80])
 except Exception as e: note('second Tor site: '+str(e)[:200])
 time.sleep(max(0,66-(time.time()-t_clip))); ok('the copied password is cleared after a minute',clip()=='',clip())
 # Private and Tor traces after closing

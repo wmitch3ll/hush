@@ -37,7 +37,12 @@ ui.js("(async()=>{for(const t of [...tabs])if(t.priv)await closeTab(t.id)})()");
 print('starting Tor…',flush=True); t0=time.time()
 try:
     ui.js("setPref('tor_ok','1');1"); ui.js("setTor(true).then(()=>torOn)",_t=240); ui=find(ports,'tauri.localhost',60,"typeof go==='function'"); ok('Tor mode turns on',ui.js('torOn')); note(f'Tor connected in {time.time()-t0:.0f} s')
-    tp=visit('https://check.torproject.org/'); find(ports,'check.torproject.org',90,"document.readyState==='complete'").close(); time.sleep(3)
+    dbg=lambda w: print('dbg',w,ui.js("JSON.stringify({tabs:tabs.map(t=>({n:t.native,u:t.url,p:t.priv,tor:t.tor})),cur,sheet:typeof sheet!=='undefined'?sheet:null,toast:document.querySelector('#toast')?.textContent})"),[t['url'][:80] for q in ports() for t in targets(q)],flush=True)
+    dbg('after Tor on')
+    try: tp=visit('https://check.torproject.org/')
+    except Exception as e:
+        ui=find(ports,'tauri.localhost',30); dbg('after go'); print(sh('logcat -d -t 400 | grep -vE "s_gl|EGL|goldfish" | grep -iE "hush|chromium|webview|AndroidRuntime|System.err" | tail -50'),flush=True); raise
+    tp.close(); tp=find(ports,'check.torproject.org',90,"location.host==='check.torproject.org'&&document.body.innerText.length>40"); time.sleep(3)
     ok('Tor mode really goes through Tor','Congratulations' in tp.js('document.title+document.body.innerText'),tp.js('document.title')); attack(tp,'Tor tab')
     r=json.loads(tp.js(TOR,_t=60)); print(json.dumps(r),flush=True)
     for w in('page','frame'):
