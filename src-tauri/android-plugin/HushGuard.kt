@@ -3,6 +3,9 @@ package app.hush.browser
 import android.content.Intent
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 
 /**
  * Tor mode's safety net. Android hands ALL of Hush's own traffic to this service, which throws it away. Only the Tor engine's connections are let
@@ -10,7 +13,7 @@ import android.os.ParcelFileDescriptor
  * It is not a VPN to anywhere: nothing leaves through it, no other app is touched, and it needs no server.
  */
 class HushGuard : VpnService() {
-    private var tun: ParcelFileDescriptor? = null
+    private var tun: ParcelFileDescriptor? = null; private var wake: java.io.FileDescriptor? = null
     override fun onCreate() { super.onCreate()
         try {
             tun = Builder().setSession("Hush Tor mode").addAddress("10.111.222.1", 32).addAddress("fd00:6875:7368::1", 128)
@@ -18,9 +21,14 @@ class HushGuard : VpnService() {
         } catch (e: Throwable) { android.util.Log.w("HushGuard", e) }
         val t = tun; me = this; up = t != null
         if (t != null) { try { Native.guardUp() } catch (e: Throwable) {}
-            Thread { val b = ByteArray(4096); try { java.io.FileInputStream(t.fileDescriptor).use { s -> while (s.read(b) >= 0) {} } } catch (e: Throwable) {} }.apply { isDaemon = true }.start() }
+            val stop = Os.pipe(); wake = stop[1]
+            Thread { val b = ByteArray(4096); val ps = arrayOf(StructPollfd().apply { fd = t.fileDescriptor; events = OsConstants.POLLIN.toShort() }, StructPollfd().apply { fd = stop[0]; events = OsConstants.POLLIN.toShort() })
+                try { while (true) { Os.poll(ps, -1); if (ps[1].revents.toInt() != 0) break; if (ps[0].revents.toInt() and OsConstants.POLLIN == 0) break; Os.read(t.fileDescriptor, b, 0, b.size) } } catch (e: Throwable) {}
+                // closing the interface while something still reads from it would leave it up, so the reader itself closes it
+                try { t.close() } catch (e: Throwable) {}; try { Os.close(stop[0]) } catch (e: Throwable) {} }.apply { isDaemon = true }.start() }
         ready?.invoke(up); ready = null }
-    private fun down() { up = false; if (me === this) me = null; try { tun?.close() } catch (e: Throwable) {}; tun = null }
+    private fun down() { up = false; if (me === this) me = null; tun = null
+        wake?.let { try { Os.write(it, byteArrayOf(1), 0, 1); Os.close(it) } catch (e: Throwable) {} }; wake = null }
     /** Another VPN was started, or you switched this one off in Android's settings. */
     override fun onRevoke() { down(); lost?.invoke(); super.onRevoke() }
     override fun onDestroy() { down(); super.onDestroy() }

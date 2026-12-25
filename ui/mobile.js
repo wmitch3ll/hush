@@ -246,7 +246,7 @@ window.__hushEvent=(name,d)=>{
   // Groq's key page handed over a new key (harden.js): connect the assistant, close that tab, open the assistant.
   if(name==="groqKey"){if(!confirm('Connect the assistant with the Groq key from this page?'))return;toast("Checking your key through Tor…");HX.ai.connectGroq(d.key).then(()=>{const t=tabs.find(x=>x.native===d.id);if(t&&inWs().length>1)closeTab(t.id);toast("✓ "+HX.aiName()+" is ready — powered by Groq");openAssistant()}).catch(e=>toast(String(e&&e.message||e)));return}
   if(name==="card"){const c=cardH[d.id];if(!c)return;const f=d.a==="action"?c.onAction:c.onTap;cardHide(d.id);if(f)f();return}
-  if(name==="guardLost"){toast("Tor mode’s extra protection was switched off (another VPN?). Turn Tor mode off and on again");return}
+  if(name==="guardLost"){if(torOn&&confirm("Tor mode’s extra protection was switched off, probably by another VPN. Until it’s back, a hostile site could find out your real address.\n\nTurn it back on?"))native("guardAsk").then(g=>g.ok?native("guardOn"):{ok:false}).then(r=>toast(r.ok?"Protection is back on":"Protection is still off — turn Tor mode off to be safe"));return}
   if(name==="torNeeded"){const t=tabs.find(x=>x.native===d.id);if(t)t.url=d.url;torFor(d.url);return}
   if(name==="splitFocus"){splitFocusNat=d.id||null;render();return}
   if(name==="splitMenu"){const t=tabs.find(x=>x.native===d.id);if(!t)return;splitMix=!!d.mix;

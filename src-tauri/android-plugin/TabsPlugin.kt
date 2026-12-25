@@ -254,9 +254,10 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     private var guardBound: android.content.ServiceConnection? = null
     @Command fun guardAsk(i: Invoke) { act.runOnUiThread { try { val p = android.net.VpnService.prepare(act)
         if (p == null) i.resolve(JSObject().put("ok", true)) else startActivityForResult(i, p, "guardResult") } catch (e: Throwable) { i.resolve(JSObject().put("ok", false)) } } }
+    @Command fun guardOn(i: Invoke) { act.runOnUiThread { if (torOn) guard(true) { ok -> i.resolve(JSObject().put("ok", ok)) } else i.resolve(JSObject().put("ok", false)) } }
     @ActivityCallback fun guardResult(i: Invoke, r: ActivityResult) { i.resolve(JSObject().put("ok", r.resultCode == Activity.RESULT_OK)) }
     private fun guard(on: Boolean, then: (Boolean) -> Unit) {
-        if (!on) { guardBound?.let { try { act.applicationContext.unbindService(it) } catch (e: Throwable) {} }; guardBound = null; return then(false) }
+        if (!on) { HushGuard.up = false; guardBound?.let { try { act.applicationContext.unbindService(it) } catch (e: Throwable) {} }; guardBound = null; return then(false) }
         if (HushGuard.up) return then(true)
         if (android.net.VpnService.prepare(act) != null) return then(false)
         guardBound?.let { try { act.applicationContext.unbindService(it) } catch (e: Throwable) {} }
