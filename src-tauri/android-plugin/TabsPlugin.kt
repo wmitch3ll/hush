@@ -511,7 +511,10 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         if (defaultUa == null) defaultUa = w.settings.userAgentString.replace("; wv)", ")").replace(Regex(" Version/\\d+(\\.\\d+)*"), "")
         // …and don't send the X-Requested-With header that names the app on every request (also a privacy leak).
         if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST))
-            try { androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(w.settings, emptySet()) } catch (e: Throwable) {}
+            try { androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(w.settings, emptySet())
+                // background scripts of sites have their own setting
+                androidx.webkit.ServiceWorkerControllerCompat.getInstance().serviceWorkerWebSettings.setRequestedWithHeaderOriginAllowList(emptySet()); android.util.Log.i("Hush", "app name header: off") } catch (e: Throwable) { android.util.Log.w("Hush", "app name header: " + e) }
+        else android.util.Log.w("Hush", "app name header: this web engine can't turn it off")
         w.settings.textZoom = textZoom
         w.settings.userAgentString = if (desktop) defaultUa!!.replace(Regex("; Android [^;)]*"), "; X11; Linux x86_64").replace(" Mobile", "") else defaultUa
         w.settings.useWideViewPort = true; w.settings.loadWithOverviewMode = desktop
