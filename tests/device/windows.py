@@ -39,21 +39,47 @@ def disk(*words):
 X=pathlib.Path(A)/ID/'extensions'/('a'*32); X.mkdir(parents=True,exist_ok=True)
 (X/'manifest.json').write_text(json.dumps({'manifest_version':3,'name':'Marker','version':'1','content_scripts':[{'matches':['<all_urls>'],'js':['m.js'],'run_at':'document_start'}]})); (X/'m.js').write_text("document.documentElement.dataset.ext='1'")
 EXT="document.documentElement.dataset.ext||''"
+subprocess.run(['wevtutil','sl','Microsoft-Windows-DNS-Client/Operational','/e:true'],capture_output=True)
+# is the window hidden from screenshots, screen sharing and Recall? (17 = left out, 0 = visible)
+import ctypes; from ctypes import wintypes; U=ctypes.windll.user32
+def hidden():
+    v=[]
+    @ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
+    def f(h,_):
+        pid=wintypes.DWORD(); U.GetWindowThreadProcessId(h,ctypes.byref(pid))
+        if proc and pid.value==proc.pid and U.IsWindowVisible(h):
+            a=wintypes.DWORD(99); r=wintypes.RECT(); U.GetWindowRect(h,ctypes.byref(r)); U.GetWindowDisplayAffinity(h,ctypes.byref(a))
+            if r.right-r.left>300: v.append(a.value)
+        return True
+    U.EnumWindows(f,0); return v
+def will(want,name):
+    for _ in range(12):
+        v=hidden()
+        if v and all((x==17)==want for x in v): break
+        time.sleep(.5)
+    ok(name,v and all((x==17)==want for x in v),v)
+# every name looked up, and by which program
+def names():
+    c=r"""$p=@{};Get-CimInstance Win32_Process|%{$p[[int]$_.ProcessId]=$_.Name};Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-DNS-Client/Operational';Id=3006} -MaxEvents 6000 -EA 0|%{$p[[int]$_.ProcessId]+' '+$_.Properties[0].Value}|sort -Unique"""
+    return [l.strip() for l in subprocess.run(['powershell','-c',c],capture_output=True,text=True,errors='ignore').stdout.split('\n') if l.lower().startswith(('hush','msedgewebview2'))]
 os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']='--remote-debugging-port=9333'; ui=start(); ok('the app starts',True); ok('another program can’t open Hush’s debugging port through the environment',not targets(9333))
 ok('encrypted storage is on',ui.js("HUSH_SAFE.on()"))
 ui.js("""(async()=>{localStorage.setItem('hush.notes','SECRETnote');await HUSH_SAFE.flush();await inv('set_setting',{key:'ui.history',value:'on'});await inv('bookmark_add',{title:'SECRETmark',url:'https://secretmark.example/',folder:''});await inv('history_add',{url:'https://secrethist.example/',title:'SECREThist'})})()"""); time.sleep(3)
 st=[f for r in roots for f in r.rglob('store.json')]; ok('settings and bookmarks file is encrypted',st and st[0].read_bytes()[:5]==b'HUSH1',st)
 k=[f for r in roots for f in r.rglob('disk-key.bin')]; ok('its key is locked by Windows (DPAPI)',k and k[0].read_bytes()[:4]==b'\x01\0\0\0' and len(k[0].read_bytes())>150,[f.read_bytes()[:20] for f in k])
 h=disk('SECRETnote','SECRETmark','SECREThist','secretmark.example','secrethist.example'); ok('no private text is readable on disk',not h,h)
+time.sleep(20); n0=names(); note('looked up by just opening Hush: '+str(n0)); own=[x for x in n0 if x.startswith('hush') and not x.endswith(('raw.githubusercontent.com','wpad'))]; ok('opening Hush contacts nothing that isn’t in the privacy policy',not own,own)
+cl=subprocess.run(['powershell','-c',"Get-CimInstance Win32_Process | ? {$_.CommandLine -match 'crashpad-handler'} | % CommandLine"],capture_output=True,text=True).stdout.strip(); note('crash handler: '+cl[:900])
+will(False,'the ordinary window can be seen in screenshots'); ui.js("openPanel('vault');1"); will(True,'the Vault is hidden from screenshots and Recall'); ui.js("closePanel();1"); will(False,'and it is visible again afterwards')
+ui.js("openDock('murmur');1"); will(True,'Murmur is hidden from screenshots and Recall'); ui.js("closeDock();1"); time.sleep(1)
 # a normal page
 ui.js("openTab('https://example.com/')"); pg=find(ports,'https://example.com',60); time.sleep(2); a=attack(pg,'normal tab'); note('bridge objects in a page: '+str(a['has']))
 note('engine '+pg.js('navigator.userAgent'))
 pg.js("location.reload();1"); time.sleep(4); pg=find(ports,'https://example.com',60); ok('extensions work in a normal tab',pg.js(EXT)=='1',pg.js(EXT))
 # private tab
-tag='PRIV'+uuid.uuid4().hex[:8]; ui.js(f"openTab('https://example.org/?{tag}',{{priv:true}})"); pv=find(ports,tag,60); time.sleep(2); attack(pv,'private tab'); pv.js('location.reload();1'); time.sleep(4); pv=find(ports,tag,60); ok('extensions stay out of private tabs',pv.js(EXT)=='',pv.js(EXT))
+tag='PRIV'+uuid.uuid4().hex[:8]; ui.js(f"openTab('https://example.org/?{tag}',{{priv:true}})"); pv=find(ports,tag,60); will(True,'a private tab is hidden from screenshots and Recall'); time.sleep(2); attack(pv,'private tab'); pv.js('location.reload();1'); time.sleep(4); pv=find(ports,tag,60); ok('extensions stay out of private tabs',pv.js(EXT)=='',pv.js(EXT))
 pv.js(f"localStorage.setItem('x','{tag}s');document.cookie='c={tag}c;max-age=99999';1"); time.sleep(2)
 # dns control: a normal page's early lookup is visible in the Windows log
-subprocess.run(['wevtutil','sl','Microsoft-Windows-DNS-Client/Operational','/e:true'],capture_output=True)
 def dns(name): 
     r=subprocess.run(['wevtutil','qe','Microsoft-Windows-DNS-Client/Operational','/q:*[System[(EventID=3006 or EventID=3008 or EventID=3018 or EventID=3020)]]','/f:text','/rd:true','/c:4000'],capture_output=True,text=True,errors='ignore').stdout; return name in r
 LINK="(()=>{for(const r of ['dns-prefetch','preconnect']){const l=document.createElement('link');l.rel=r;l.href='https://NAME-'+r+'.example.com';document.documentElement.append(l)};const i=new Image();i.src='https://NAME-image.example.com/x.png';return 1})()"
@@ -81,6 +107,7 @@ try:
     ui.js("openTab('https://api.ipify.org/?format=json',{tor:true})"); q=find(ports,'api.ipify.org',90,"location.host==='api.ipify.org'&&document.body.innerText.length>5"); note('second Tor site sees: '+str(q.js('document.body.innerText'))[:80])
 except Exception as e: note('second Tor site: '+str(e)[:200])
 time.sleep(max(0,66-(time.time()-t_clip))); ok('the copied password is cleared after a minute',clip()=='',clip())
+note('every name looked up during the test: '+str(names()))
 # Private and Tor traces after closing
 ui.js("(async()=>{for(const t of [...tabs])if(t.priv)await closeTab(t.id,true)})()"); time.sleep(3); stop()
 h=disk(tag); ok('nothing from the private tab is on disk',not h,h); h=[x for x in disk('check.torproject.org') if 'tor-profile' not in x[0]]; ok('nothing from the Tor tab is on disk outside its profile',not h,h); h=disk('check.torproject.org'); note('Tor site named on disk: '+str(h[:5]))

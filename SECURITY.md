@@ -7,9 +7,17 @@ You'll get an answer within a few days.
 
 ## What Hush promises
 - **Web pages can't control Hush.** Pages run in separate tab webviews with no access to Hush's own commands.
-- **No tracking, no accounts.** Hush contacts the sites you visit, the services you turn on (Murmur's relays, Tor, sync, the AI
-  assistant's model download), and GitHub for updates and for its lists. The list of dangerous sites is refreshed once a day (not
-  while Tor is running) and can be turned off in Settings; every site is checked on your device, so no address is sent anywhere.
+- **No tracking, no accounts, no analytics.** Settings › About lists everything Hush connects to. `tests/privacy.test.js` fails the
+  build if the code names a host that isn't in that list. Every site is checked against the list of dangerous sites on your device.
+  The web engine is made by someone else: WebView2 still sends Microsoft its "required diagnostic data" (Hush turns off its crash
+  reports, SmartScreen and password saving), and Android's Safe Browsing may send Google part of a suspicious address's fingerprint
+  outside Tor mode (Hush opts out of its usage statistics).
+- **What Murmur's relays can see.** Always through Tor, never contents or who wrote a message. A relay sees which Hush ID a message is
+  for, its size and its time. Your inbox, outgoing messages, Echo reading and encrypted backup use separate connections and Tor
+  routes, so a relay can't tie them together directly; someone watching timing for long enough still might.
+- **Photos and phone videos** lose their location and camera details before they are sent. Other files are sent as they are.
+- **Private screens.** On Windows, private and Tor tabs, the Vault, Murmur and Echo are kept out of screenshots, screen sharing and
+  Recall. On Android the Vault, Murmur and Echo are; private and Tor tabs are only kept out of the recent-apps view. A camera, or malware running on the device, still sees the screen.
 - **No dangerous links.** The address bar and tabs refuse `file:`, `javascript:`, `intent:` and app-internal schemes.
 - **Private tabs** use a separate, throw-away browser profile (Windows: in-memory; Android: separate profile on WebView 123+).
 - **Tor tabs** send everything through Tor. On Windows, name lookups outside Tor are refused by the engine itself. On Android a

@@ -921,3 +921,7 @@ pub fn keep_running(app: AppHandle, on: bool) -> Result<(), String> {
 
 #[tauri::command]
 pub fn attention(app: AppHandle) { if let Some(w) = app.get_window("main") { if !w.is_visible().unwrap_or(true) { show_main(&app); } if !w.is_focused().unwrap_or(true) { let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational)); } } }
+
+/// Private, Tor, Vault and Murmur screens stay out of screenshots, screen recordings and Windows Recall (the window is simply left out of the picture).
+#[tauri::command]
+pub fn shield(app: AppHandle, on: bool) { if let Some(w) = app.get_window("main") { let _ = w.set_content_protected(on); } }

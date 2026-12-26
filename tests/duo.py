@@ -18,7 +18,7 @@ window.__TAURI__={core:{invoke:async(c,a)=>{
  if(c==='page_query'&&a.q==='forms')return window.__forms||null; if(c==='page_action'){if(a.action==='fill')window.__filled=JSON.parse(a.arg);return null}
  if(c==='keep_running')return null;
  if(c==='open_tab')return 't'+(++window.__n);
- if(c==='msg_ws_open'){const id=++window.__n;setTimeout(()=>window.__fire({id,t:'open'}),30);return id}
+ if(c==='msg_ws_open'){const id=++window.__n;(window.__lane=window.__lane||{})[id]=a.lane;setTimeout(()=>window.__fire({id,t:'open'}),30);return id}
  if(c==='msg_ws_send'){window.__out.push([a.id,JSON.parse(a.data)]);return null}
  if(c==='blob_put'){if(ANDROID)throw 'expected bytes';return put(new Uint8Array(a))}
  if(c==='blob_put_b64')return put(Uint8Array.from(atob(a.data),ch=>ch.charCodeAt(0)));
@@ -37,7 +37,7 @@ fails=[]
 def ok(n,c,x=''):
     print(('ok   ' if c else 'FAIL ')+n+(' '+str(x)[:300] if not c else ''))
     if not c: fails.append(n)
-events=[]; subs={}
+events=[]; subs={}; sent=[]
 def pump(pages,ms=1000):
     end=time.time()+ms/1000
     while True:
@@ -48,7 +48,7 @@ def pump(pages,ms=1000):
                 for q in pages:
                     if q is not pg: q.evaluate("([x,b])=>{window.__blob[x]=b}",[x,b])
             for cid,m in out:
-                moved=True
+                moved=True; sent.append((pg.evaluate('()=>HM.api.me()'),pg.evaluate('id=>window.__lane[id]',cid),m,time.time()))
                 if m[0]=='REQ':
                     subs[(pg,cid,m[1])]=m[2:]
                     back=[['EVENT',m[1],e] for e in events if any(match(f,e) for f in m[2:])]
@@ -133,7 +133,11 @@ with sync_playwright() as p:
     ok('message reaches both linked devices',all(ch(x,A)[-1]['t']=='both devices?' for x in(bob,pc)))
     un=lambda pg:pg.evaluate("a=>JSON.parse(localStorage.getItem('hush.msg.unread')||'{}')[a]||0",A); ok('shows unread on both',un(bob)>0 and un(pc)>0,(un(bob),un(pc)))
     bob.evaluate(OPEN_M); bob.evaluate("k=>HM.api.openChat(k)",A); pump(P,1500); ok('reading on the phone clears it on the computer',un(bob)==0 and un(pc)==0,(un(bob),un(pc)))
-    pc.evaluate("a=>HM.api.sendTo(a,'from my pc')",A); pump(P,1500); ok('sent from the computer shows on the phone too',ch(bob,A)[-1]['t']=='from my pc' and ch(bob,A)[-1]['f'] in('me',B),ch(bob,A)[-1])
+    pc.evaluate("a=>HM.api.sendTo(a,'from my pc')",A)
+    for _ in range(30):   # the copy for your own devices follows 4 to 24 seconds later, so a relay can't pair it with the message
+        pump(P,1000)
+        if ch(bob,A)[-1]['t']=='from my pc': break
+    ok('sent from the computer shows on the phone too',ch(bob,A)[-1]['t']=='from my pc' and ch(bob,A)[-1]['f'] in('me',B),ch(bob,A)[-1])
     # ---- vault: sync between linked devices, sealed with the master password
     for x in(bob,pc): x.evaluate("async()=>{localStorage.setItem('hush.vault.sync','1');await HXV.create('correct horse battery')}")
     bob.evaluate("async()=>{await HXV.add({host:'example.com',user:'bob',pass:'s3cret-Pass!'})}"); pump(P,3500)
@@ -183,6 +187,17 @@ with sync_playwright() as p:
         if new.evaluate("()=>HM.api.profile().name")=='Alice': break
     ok('words bring back the ID',new.evaluate("HM.api.me()")==A); ok('...the name',new.evaluate("HM.api.profile().name")=='Alice')
     ok('...contacts and messages',new.evaluate("b=>!!HM.api.contacts()[b]",B) and any(m['t']=='hi Bob' for m in ch(new,B)),ch(new,B)[:3])
+    # ---- what a relay can link: each connection shows either who you are, or what you do, never both
+    tags=lambda m:[t[1] for t in m[1]['tags'] if t[0]=='p'] if m[0]=='EVENT' else [x for f in m[2:] if isinstance(f,dict) for x in f.get('#p',[])]
+    lanes={l for _,l,_,_ in sent}; ok('separate connections for inbox, outgoing messages and backup',{'','out','bk'}<=lanes,lanes)
+    inbox=[(me,m) for me,l,m,_ in sent if l=='' and m[0]=='EVENT' and m[1]['kind']==1059]; ok('inbox connection never carries a message to someone else',inbox and all(tags(m)==[me] for me,m in inbox),[tags(m) for me,m in inbox][:3])
+    other=[(me,l,m) for me,l,m,_ in sent if l in ('out','sub','bk') and m[0]!='CLOSE']; ok('the other connections never name you',other and all(me not in json.dumps(m) for me,l,m in other if me),[(l,json.dumps(m)[:160]) for me,l,m in other if me and me in json.dumps(m)][:3])
+    ok('backup only on its own connection',all(l=='bk' for _,l,m,_ in sent if '30078' in json.dumps(m)),{l for _,l,m,_ in sent if '30078' in json.dumps(m)})
+    # ---- hidden details in recordings
+    vid=lambda n:alice.evaluate("""async b=>{const u=Uint8Array.from(atob(b),c=>c.charCodeAt(0)),f=await HM.api.cleanVideo(new File([u],'x.mp4',{type:'video/mp4'})),r=new Uint8Array(await f.arrayBuffer());let s='';for(const x of r)s+=String.fromCharCode(x);return btoa(s)}""",base64.b64encode(open(os.path.join(UI,'..','tests','fixtures',n),'rb').read()).decode())
+    for n in ('located.mp4','located.mov'):
+        raw=open(os.path.join(UI,'..','tests','fixtures',n),'rb').read(); out=base64.b64decode(vid(n)); open('/tmp/clean-'+n,'wb').write(out)
+        ok(n+': place, comment and date are gone, picture and sound untouched',len(out)==len(raw) and b'SECRET' in raw and b'SECRET' not in out and b'30.33' not in out and raw[raw.find(b'mdat'):raw.find(b'mdat')+4000]==out[out.find(b'mdat'):out.find(b'mdat')+4000])
     # ---- vault on a page: offer to fill, then to save
     pc.evaluate("async()=>{closeDock();closePanel();await openTab('https://example.com/login')}"); pump(P,800)
     pc.evaluate("()=>{const t=tab(cur);t.url='https://example.com/login';window.__forms=JSON.stringify({host:'evil.test',has:true,user:'',pass:''})}"); pump(P,3500)

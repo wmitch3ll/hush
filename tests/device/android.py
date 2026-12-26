@@ -40,6 +40,8 @@ def redirects(b):
     except Exception as e: note(f'{b}: {str(e)[:80]}'); return False
 BASE=next((b for b in('https://nghttp2.org/httpbin','https://httpbun.com','https://postman-echo.com','https://httpbingo.org','https://eu.httpbin.org') if redirects(b)),None); ok('a public redirect service is available for the tests',BASE); BASE=BASE or 'https://httpbin.org'
 RED=BASE+'/redirect-to?url='
+hp=visit(BASE+'/headers'); time.sleep(2); hd=hp.js('document.body.innerText'); ok('sites are not told which app this is (X-Requested-With)','user-agent' in hd.lower() and 'hush' not in hd.lower() and 'x-requested-with' not in hd.lower(),hd[:600]); hp.close(); ui=find(ports,'tauri.localhost',30)
+man=subprocess.run("$(ls -d $ANDROID_HOME/build-tools/* | tail -1)/aapt dump xmltree hush-debug.apk AndroidManifest.xml",shell=True,capture_output=True,text=True).stdout; mi=man.find('MetricsOptOut'); ok('the web engine’s usage statistics are turned off',mi>0 and '0xffffffff' in man[mi:mi+200],man[mi-50:mi+200])
 def go(u): ui.js(f"go({json.dumps(u)})")
 def titles(): return [(t.get('title'),t['url'][:80]) for q in ports() for t in targets(q)]
 p0=visit(RED+'https%3A%2F%2Fexample.org%2F%3Fctl','example.org/?ctl'); ok('the redirect itself works',p0.js('location.host')=='example.org'); p0.close(); ui=find(ports,'tauri.localhost',30); go(RED+'https%3A%2F%2Fdzredir.'+LISTED+'%2F'); time.sleep(12); tt=titles(); ok('a redirect to a dangerous site is replaced by the warning too',any(a=='Dangerous site' for a,_ in tt),tt); note('early lookup of a dangerous redirect target: '+str(dns('dzredir')))

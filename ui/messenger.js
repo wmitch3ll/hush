@@ -103,7 +103,18 @@ window.HushMsg = function (A) {
   // ---------------------------------------------------------------- network (relays over Tor)
   const conns = {}, byId = {}, pending = Object.create(null);
   let status = 'off', started = false, lastErr = '', torSt = { state: 'idle', msg: '' };
-  const okRelays = () => Object.values(conns).filter(c => c.open).length;
+  // Each relay is reached over up to four separate connections, each on a Tor route of its own, so that a relay can't join up what they carry:
+  //   ''    your inbox (this one names your Hush ID), copies for your own devices and public posts
+  //   out|  messages to other people (sealed; nothing on it says who is sending)
+  //   sub|  reading Echo: who you follow, what you search for
+  //   bk|   the encrypted backup, under its own key
+  const laneOf = k => { const i = k.indexOf('|'); return i < 0 ? '' : k.slice(0, i); }, urlOf = k => k.slice(k.indexOf('|') + 1);
+  const forMe = e => (e.tags || []).some(t => t[0] === 'p' && t[1] === me);
+  const okRelays = () => Object.entries(conns).filter(([k, c]) => c.open && !laneOf(k)).length;
+  /** Is there a reason to keep (or bring back) this connection? The inbox always; the others only while there is something to do. */
+  const wanted = k => { const l = laneOf(k), c = conns[k]; if (!relays().includes(urlOf(k))) return false; return !l || !!(c && c.queue.length) || (l === 'out' && Object.values(outbox()).some(v => !forMe(v.e))) || Object.values(subs).some(s => s.lane === l); };
+  const dropConn = k => { const c = conns[k]; if (!c) return; c.tok = (c.tok || 0) + 1; delete conns[k]; if (c.id != null) { delete byId[c.id]; A.inv('msg_ws_close', { id: c.id }).catch(() => {}); } };
+  setInterval(() => { for (const [k, c] of Object.entries(conns)) if (laneOf(k) && c.open && Date.now() - (c.last || 0) > 240e3 && !wanted(k)) dropConn(k); }, 60000);
   function setStatus(s) { status = s; paintStatus(); }
   const syncLive = () => { try { A.live && A.live(!!sk && !prefs().nonotif && !prefs().nobg); } catch (e) {} };
   function start() { syncLive();
@@ -122,31 +133,35 @@ window.HushMsg = function (A) {
   function outboxTag(id, c, m) { const o = outbox(); if (o[id]) { o[id].c = c; o[id].m = m; LS.set('outbox', o); } }
   function outboxDone(id) { const o = outbox(), v = o[id]; if (v) { delete o[id]; LS.set('outbox', o); if (v.c) mark(v.c, v.m, 'sent'); } }
   function outboxFlush(u) { const o = outbox(), cut = now() - 3 * 86400; let dirty = false;
-    for (const [id, v] of Object.entries(o)) { if (v.t < cut) { delete o[id]; dirty = true; continue; } send(u, ['EVENT', v.e]); }
+    const later = laneOf(u) ? 0 : Object.values(o).some(v => !forMe(v.e)) ? 4000 + Math.random() * 20000 : 0;   // own copies never leave together with the messages they belong to
+    for (const [id, v] of Object.entries(o)) { if (v.t < cut) { delete o[id]; dirty = true; continue; } if ((forMe(v.e) ? '' : 'out') !== laneOf(u)) continue; if (later) setTimeout(() => { if (sk && conns[u] && outbox()[id]) send(u, ['EVENT', v.e]); }, later); else send(u, ['EVENT', v.e]); }
     if (dirty) LS.set('outbox', o); }
   async function openRelay(u, wait = 0) {
     const c0 = conns[u] || (conns[u] = { queue: [], tries: 0 }), tok = c0.tok = (c0.tok || 0) + 1;   // a newer attempt cancels an older waiting one
     if (wait) await new Promise(r => setTimeout(r, wait));
     if (!sk || c0.tok !== tok) return;
-    try { const id = await A.inv('msg_ws_open', { url: u }); conns[u] = { id, open: false, queue: conns[u]?.queue || [], tries: conns[u]?.tries || 0, tok }; byId[id] = u; }
+    try { const id = await A.inv('msg_ws_open', { url: urlOf(u), lane: laneOf(u) }); conns[u] = { id, open: false, queue: conns[u]?.queue || [], tries: conns[u]?.tries || 0, tok }; byId[id] = u; }
     catch (e) { lastErr = String(e).slice(0, 160); (conns[u] || (conns[u] = { queue: [], tries: 0 })).err = lastErr; setStatus(okRelays() ? 'on' : 'error:' + e); retry(u); }
   }
   // Coming back to the app, or the network coming back, shouldn't wait out a long back-off: reconnect right away.
-  function kick() { if (!sk || !started) return; for (const u of relays()) { const c = conns[u]; if (!c || !c.open) { if (c) c.tries = 0; openRelay(u, 0); } else {
+  function kick() { if (!sk || !started) return; kickLanes(); for (const u of relays()) { const c = conns[u]; if (!c || !c.open) { if (c) c.tries = 0; openRelay(u, 0); } else {
       A.inv('msg_ws_send', { id: c.id, data: JSON.stringify(['REQ', 'hb', { kinds: [1059], limit: 0 }]) }).then(() => send(u, ['CLOSE', 'hb'])).catch(() => onWs({ id: c.id, t: 'close', d: 'connection lost' })); } } }
+  const kickLanes = () => { for (const [k, c] of Object.entries(conns)) if (laneOf(k) && !c.open && wanted(k)) { c.tries = 0; openRelay(k, 0); } };
   window.addEventListener('online', kick);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') kick(); });
   function retry(u) { const c = conns[u] || (conns[u] = { queue: [], tries: 0 }); c.open = false; c.tries = (c.tries || 0) + 1;
+    if (laneOf(u) && !wanted(u)) { delete conns[u]; return; }
     openRelay(u, Math.min(120000, 3000 * 2 ** Math.min(c.tries, 5))); }
-  const send = (u, msg) => { const c = conns[u]; if (!c) return; if (c.open) A.inv('msg_ws_send', { id: c.id, data: JSON.stringify(msg) }).catch(() => { if (conns[u] === c && c.open) onWs({ id: c.id, t: 'close', d: 'connection lost' }); }); else if (c.queue.length < 400) c.queue.push(msg); };
+  const send = (u, msg) => { let c = conns[u]; if (!c) { if (!laneOf(u) || !sk || !started) return; c = conns[u] = { queue: [msg], tries: 0 }; openRelay(u); return; } c.last = Date.now(); if (c.open) A.inv('msg_ws_send', { id: c.id, data: JSON.stringify(msg) }).catch(() => { if (conns[u] === c && c.open) onWs({ id: c.id, t: 'close', d: 'connection lost' }); }); else if (c.queue.length < 400) c.queue.push(msg); };
   function onWs(p) {
     const u = byId[p.id]; if (!u) return; const c = conns[u];
     if (!c || c.id !== p.id) { if (p.t === 'close') delete byId[p.id]; return; }   // an older socket we already replaced
-    if (p.t === 'open') { c.open = true; c.tries = 0; c.err = ''; c.at = Date.now(); setStatus('on');
-      send(u, ['REQ', 'hush', { kinds: [1059], '#p': [me], since: LS.get('since', 0) - 2 * 86400 }]);
-      c.queue.splice(0).forEach(m => send(u, m)); outboxFlush(u);
-      Object.entries(subs).forEach(([id, s]) => send(u, ['REQ', id, ...s.filters])); }
-    else if (p.t === 'close') { c.err = p.d || c.err || ''; delete byId[p.id]; if (!okRelays()) setStatus(p.d ? 'error:' + p.d : 'connecting'); retry(u); }
+    if (p.t === 'open') { c.open = true; c.tries = 0; c.err = ''; c.at = c.last = Date.now(); const l = laneOf(u);
+      if (!l) { setStatus('on'); send(u, ['REQ', 'hush', { kinds: [1059], '#p': [me], since: LS.get('since', 0) - 2 * 86400 }]); }
+      c.queue.splice(0).forEach(m => send(u, m)); if (!l || l === 'out') outboxFlush(u);
+      if (!l && !conns['out|' + u] && wanted('out|' + u)) openRelay('out|' + u);   // messages still waiting from before a restart
+      Object.entries(subs).forEach(([id, s]) => s.lane === l && send(u, ['REQ', id, ...s.filters])); }
+    else if (p.t === 'close') { c.err = p.d || c.err || ''; delete byId[p.id]; if (!laneOf(u) && !okRelays()) setStatus(p.d ? 'error:' + p.d : 'connecting'); retry(u); }
     else if (p.t === 'msg') { let m; try { m = JSON.parse(p.d); } catch { return; }
       if (m[0] === 'EVENT' && m[2]) { if (m[1] === 'hush') receive(m[2]); else if (subs[m[1]]) { if (!subSeen.has(m[2].id)) { try { if (N.verifyEvent(m[2])) { subSeen.add(m[2].id); if (subSeen.size > 20000) subSeen.clear(); subs[m[1]].onEvent(m[2]); } } catch {} } } }
       else if (m[0] === 'EOSE' && subs[m[1]]) { const s = subs[m[1]]; s.eose = (s.eose || 0) + 1; if (s.eose === 1 && s.onEose) s.onEose(); }
@@ -156,14 +171,21 @@ window.HushMsg = function (A) {
   // ---------------------------------------------------------------- shared API for Echo (social): subscriptions + signed events
   const ECHO_KINDS = new Set([1414, 1416, 1417, 1418, 31414]);
   const hooks = { echo: [], reset: [], backup: [], restore: [], sync: [] }, subs = Object.create(null), subSeen = new Set();
-  function req(id, filters, onEvent, onEose) { subs[id] = { filters, onEvent, onEose, eose: 0 }; for (const u of relays()) send(u, ['REQ', id, ...filters]); }
-  function unreq(id) { if (!subs[id]) return; delete subs[id]; for (const u of relays()) send(u, ['CLOSE', id]); }
+  /** lane 'sub' (the default) can't be tied to you. Only what names you anyway belongs on '' (your inbox connection). */
+  function req(id, filters, onEvent, onEose, lane = 'sub') { subs[id] = { filters, onEvent, onEose, eose: 0, lane }; const p = lane ? lane + '|' : ''; for (const u of relays()) send(p + u, ['REQ', id, ...filters]); }
+  function unreq(id) { if (!subs[id]) return; const p = subs[id].lane ? subs[id].lane + '|' : ''; delete subs[id]; for (const u of relays()) if (conns[p + u]) send(p + u, ['CLOSE', id]); }
   function sign(ev) { return N.finalizeEvent({ created_at: now(), tags: [], content: '', ...ev }, sk); }
-  function broadcast(ev) { for (const u of relays()) send(u, ['EVENT', ev]); return ev; }
+  function broadcast(ev, lane = '') { for (const u of relays()) send((lane ? lane + '|' : '') + u, ['EVENT', ev]); return ev; }
+  /** Send sealed messages: other people's go out on the nameless connection. The copy for your own devices goes on your inbox connection, and
+      a little later: sent together, the pair would tell a relay who is writing to whom. */
+  function sendWraps(ws, rs = relays()) { const mineW = ws.filter(forMe), others = ws.filter(w => !forMe(w));
+    for (const w of others) for (const u of rs) send('out|' + u, ['EVENT', w]);
+    if (!mineW.length) return; const go = () => { if (sk) for (const w of mineW) for (const u of rs) send(u, ['EVENT', w]); };
+    if (others.length) { outboxAdd(mineW); setTimeout(go, 4000 + crypto.getRandomValues(new Uint16Array(1))[0] / 65535 * 20000); } else go(); }
   function wrapTo(pks, kind, content, tags = []) {      // private: one encrypted copy per recipient (+ me)
     const rumor = N.nip59.createRumor({ kind, content, tags, created_at: now() }, sk);
     const list = [...new Set(pks.filter(p => /^[0-9a-f]{64}$/.test(p) && p !== me))];
-    for (const p of [...list, me]) { const w = wrapFor(rumor, p); if (p === me) seen.add(w.id); for (const u of relays()) send(u, ['EVENT', w]); }
+    sendWraps([...list, me].map(p => { const w = wrapFor(rumor, p); if (p === me) seen.add(w.id); return w; }));
     return rumor;
   }
   /** Upload bytes to a media host. Tries a raw body first; if this device's WebView can't send one (Android: "expected bytes"), sends base64 instead. */
@@ -205,7 +227,7 @@ window.HushMsg = function (A) {
         return fileUrl(id); } catch {} }
     return null;
   }
-  const api = { reset: () => resetAll(), callRemote: (k, j) => call.remote(k, j), togetherNav: u => together.nav(u), avatarHTML: (k, z) => avatarHTML(k, z), hydrate: el => hydrate(el), myProfile: () => profile(), ready: () => loadKey(), gate: (el, then) => gate(el, then), me: () => me, start, req, unreq, sign, broadcast, wrapTo, uploadEncrypted, mediaUrl, shrink,
+  const api = { reset: () => resetAll(), callRemote: (k, j) => call.remote(k, j), togetherNav: u => together.nav(u), avatarHTML: (k, z) => avatarHTML(k, z), hydrate: el => hydrate(el), myProfile: () => profile(), ready: () => loadKey(), gate: (el, then) => gate(el, then), me: () => me, start, req, unreq, sign, broadcast, wrapTo, uploadEncrypted, mediaUrl, shrink, cleanVideo,
     onEcho: f => hooks.echo.push(f), onReset: f => hooks.reset.push(f), onBackup: (get, put) => { hooks.backup.push(get); hooks.restore.push(put); }, npub, nameOf, colorOf, initials, contacts, profile, setProfile: p => LS.set('profile', p), status: () => status, okRelays,
     chatList: () => { if (!sk) return []; const c = contacts(); return [...new Set([...Object.keys(chats()), ...Object.keys(c).filter(k => !c[k].blocked && !c[k].request), ...Object.keys(groups())])].filter(k => k && k !== 'self').map(k => ({ key: k, name: chatName(k) })); },
     // Device sync: end-to-end encrypted messages from this ID to itself; every linked device (same ID) receives them.
@@ -384,7 +406,7 @@ window.HushMsg = function (A) {
     if (!opt.noSelf) { const w = wrapFor(rumor, me); seen.add(w.id); wraps.push(w); }       // copy for my other devices
     const rs = relays(), spread = opt.spread ? rs.slice(0, opt.spread) : rs;
     if (!opt.noOutbox) outboxAdd(wraps);
-    for (const w of wraps) for (const u of spread) send(u, ['EVENT', w]);
+    sendWraps(wraps, spread);
     return { rumor, wrapId: wraps[0]?.id };
   }
   if (window.HUSH_GAMES) HUSH_GAMES.init({ me: () => me, get: () => LS.get('games', {}), set: v => LS.set('games', v), name: pk => nameOf(pk), toast: t => A.toast(t), repaint: () => { if (view.open) repaint(); },
@@ -469,10 +491,26 @@ window.HushMsg = function (A) {
     addLocal(key, { id: rumor.id, from: 'me', text, at: Date.now(), status: key === 'self' || okRelays() ? 'sending' : 'queued', reply, ttl: chatSet(key).ttl || 0, poll: opt2.poll || null, tog: opt2.tog || null }, wrapId);
     lastTypingSent = 0;
   }
+  /** Phone videos carry the place and time they were taken (udta / meta boxes, header dates). Those bytes are zeroed in place; the picture and sound aren't touched. */
+  async function cleanVideo(file) { const out = []; let o = 0, moov = false;
+    const T = (d, p) => String.fromCharCode(d.getUint8(p), d.getUint8(p + 1), d.getUint8(p + 2), d.getUint8(p + 3));
+    const blank = (u, p, n) => { u.set([0x66, 0x72, 0x65, 0x65], p + 4); u.fill(0, p + 8, p + n); };   // becomes an empty "free" box of the same size
+    const walk = (u, from, to) => { const d = new DataView(u.buffer, u.byteOffset, u.byteLength);
+      for (let p = from; p + 8 <= to;) { let n = d.getUint32(p), h = 8; if (n === 1) { n = d.getUint32(p + 8) * 2 ** 32 + d.getUint32(p + 12); h = 16; } else if (n === 0) n = to - p; if (n < h || p + n > to) throw new Error('video');
+        const t = T(d, p + 4); if (t === 'udta' || t === 'meta') { if (h !== 8) throw new Error('video'); blank(u, p, n); } else if (t === 'trak' || t === 'mdia') walk(u, p + h, p + n);
+        else if (t === 'mvhd' || t === 'tkhd' || t === 'mdhd') u.fill(0, p + h + 4, p + h + 4 + (d.getUint8(p + h) === 1 ? 16 : 8));
+        p += n; } };
+    while (o + 8 <= file.size) { const d = new DataView(await file.slice(o, o + 16).arrayBuffer()); let n = d.getUint32(0), h = 8; if (n === 1 && d.byteLength >= 16) { n = d.getUint32(8) * 2 ** 32 + d.getUint32(12); h = 16; } else if (n === 0) n = file.size - o;
+      if (n < h || o + n > file.size) throw new Error('video'); const t = T(d, 4);
+      if (t === 'moov' || t === 'udta' || t === 'meta' || t === 'uuid') { if (n > 96e6) throw new Error('video'); const u = new Uint8Array(await file.slice(o, o + n).arrayBuffer()); if (t === 'moov') { moov = true; walk(u, h, n); } else blank(u, 0, n); out.push(u); } else out.push(file.slice(o, o + n));
+      o += n; }
+    if (!moov) throw new Error('video'); return new File(out, file.name || 'video.mp4', { type: file.type }); }
   async function sendFile(key, file, opt = {}) {
-    let blob = file, mime = file.type || 'application/octet-stream', name = file.name || 'file';
-    if (/^image\/(jpeg|png|webp|heic|heif|gif|bmp)$/.test(mime) && mime !== 'image/gif') {       // photos: resized + compressed so they travel fast over Tor
-      try { blob = await shrink(file, 1600, 0.78); mime = 'image/jpeg'; name = name.replace(/\.\w+$/, '') + '.jpg'; } catch {} }
+    let blob = file, mime = file.type || (/\.(heic|heif|jpe?g|png|webp|avif|tiff?)$/i.test(file.name || '') ? 'image/' + RegExp.$1.toLowerCase().replace(/^jpg$/, 'jpeg').replace(/^tif$/, 'tiff') : 'application/octet-stream'), name = file.name || 'file';
+    const hidden = w => confirm(`Hush couldn’t remove the hidden details from this ${w}. They can include where and when it was taken.\n\nSend it anyway?`);
+    if (/^(video\/(mp4|quicktime|3gpp2?|x-m4v)|audio\/(mp4|x-m4a|m4a))$/.test(mime)) { try { file = blob = await cleanVideo(file); } catch { if (!hidden('recording')) return; } }
+    if (/^image\/(jpeg|png|webp|heic|heif|bmp|avif|tiff)$/.test(mime)) {       // photos: resized + compressed so they travel fast over Tor
+      try { blob = await shrink(file, 1600, 0.78); mime = 'image/jpeg'; name = name.replace(/\.\w+$/, '') + '.jpg'; } catch { if (!hidden('picture')) return; } }
     if (!opt.once && (blob.size > SMALL || opt.kind === 'vmsg' || /^video\//.test(mime))) return sendBig(key, blob, { mime, name, ...opt });
     if (opt.kind === 'voice') opt.extra = [['hush-kind', 'voice'], ['dur', String(Math.round(opt.dur || 0))]];
     if (opt.once) opt.extra = [...(opt.extra || []), ['hush-once', '1']];
@@ -1275,7 +1313,7 @@ window.HushMsg = function (A) {
         <p style="margin:12px 0 4px"><b>No password to remember?</b> Lock the file with your 24 recovery words instead — anyone restoring needs the file <i>and</i> the words.</p><button class="hm-btn ghost" id=hm-bw>Save backup locked with my words</button></div>
       <div class=hm-card><h3>Recovery words</h3><p>24 words that restore your Hush ID and, if the copy below is on, your name, contacts and chats. Write them on paper. <b>Anyone with these words can read your messages and post as you</b> — never type them into a website or share a photo of them.</p>
         <div id=hm-words></div><button class="hm-btn ghost" id=hm-sw>Show my 24 words</button></div>
-      <div class=hm-card><h3>Restore everything with the words</h3><p>Keeps an encrypted copy of your contacts, groups, settings and recent messages on the relays, under a separate key that isn’t linked to your Hush ID. Photos and files aren’t included. Relays can drop old data, so keep a backup file too.</p>
+      <div class=hm-card><h3>Restore everything with the words</h3><p>Keeps an encrypted copy of your contacts, groups, settings and recent messages on the relays, under a separate key and over a separate Tor connection, so a relay can’t see it’s yours. Photos, files and disappearing messages aren’t included. The extra protection against future quantum computers doesn’t cover this copy; turn it off if that matters to you. Relays can drop old data, so keep a backup file too.</p>
         <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="hm-btn ${cloud.on() ? '' : 'ghost'}" id=hm-ck>${cloud.on() ? 'On' : 'Off'}</button>${cloud.on() ? '<button class="hm-btn ghost" id=hm-cn>Save a copy now</button>' : ''}</div></div></div></div>`;
     wireCommon();
     view.el.querySelector('#hm-ck').onclick = async () => { const next = !cloud.on(); if (!next) await cloud.off(); LS.set('prefs', { ...prefs(), cloudBackup: next }); if (next) cloud.save(true); repaint(); };
@@ -1596,7 +1634,7 @@ window.HushMsg = function (A) {
     /** Newest complete backup on the relays. {asked:false} means no relay answered. */
     async function fetch() { const k = await key(), got = new Map(); let asked = false;
       await new Promise(res => { const t = setTimeout(res, 45000); let first = 0; const id = 'bk' + Math.random().toString(36).slice(2, 7);
-        req(id, [{ kinds: [K], authors: [k.pk] }], e => { if (e.pubkey === k.pk) got.set(e.id, e); }, () => { asked = true; if (!first) first = setTimeout(() => { clearTimeout(t); res(); }, 4000); });
+        req(id, [{ kinds: [K], authors: [k.pk] }], e => { if (e.pubkey === k.pk) got.set(e.id, e); }, () => { asked = true; if (!first) first = setTimeout(() => { clearTimeout(t); res(); }, 4000); }, 'bk');
         setTimeout(() => unreq(id), 46000); });
       const conv = n44().utils.getConversationKey(k.bsk, k.pk), batches = {};
       for (const e of got.values()) { try { const j = JSON.parse(n44().decrypt(e.content, conv)); if (!j.b) continue; const b = batches[j.b] || (batches[j.b] = { n: j.n, at: e.created_at, parts: [] }); b.parts[j.i] = j.d; } catch {} }
@@ -1605,7 +1643,7 @@ window.HushMsg = function (A) {
       return { asked, data: null }; }
     async function write(parts) { const k = await key(), conv = n44().utils.getConversationKey(k.bsk, k.pk), batch = hex(crypto.getRandomValues(new Uint8Array(6))), at = Math.max(now(), LS.get('bkAt', 0) + 1); LS.set('bkAt', at);
       const list = parts.length ? parts : [''];
-      list.forEach((d, i) => broadcast(N.finalizeEvent({ kind: K, created_at: at, tags: [['d', 'b' + i]], content: n44().encrypt(JSON.stringify({ b: batch, i, n: parts.length, d }), conv) }, k.bsk))); }
+      list.forEach((d, i) => broadcast(N.finalizeEvent({ kind: K, created_at: at, tags: [['d', 'b' + i]], content: n44().encrypt(JSON.stringify({ b: batch, i, n: parts.length, d }), conv) }, k.bsk), 'bk')); }
     async function payload(remote) {
       const extra = {}; for (const f of hooks.backup) { try { Object.assign(extra, await f()); } catch {} }
       // Another of my devices may know people or chats this one doesn't: keep theirs too.
@@ -1613,7 +1651,7 @@ window.HushMsg = function (A) {
       const all = { ...(other.chats || {}) }; for (const [k, l] of Object.entries(chats())) { const m = new Map([...(all[k] || []), ...l].map(x => [x.id, x])); all[k] = [...m.values()].sort((a, b) => a.at - b.at); }
       const base = { v: 1, dev: dev(), at: Date.now(), pq: pq ? pq.hex : null, contacts: { ...(other.contacts || {}), ...contacts() }, groups: { ...(other.groups || {}), ...groups() },
         profile: profile().name ? profile() : other.profile || profile(), prefs: prefs(), relays: relays(), hosts: hosts(), extra };
-      for (const keepN of [200, 80, 30, 8, 0]) { const ch = {}; if (keepN) for (const [k, l] of Object.entries(all)) ch[k] = l.filter(m => !m.file && !m.unsent && !m.once && !m.loc).slice(-keepN);
+      for (const keepN of [200, 80, 30, 8, 0]) { const ch = {}; if (keepN) for (const [k, l] of Object.entries(all)) ch[k] = l.filter(m => !m.file && !m.unsent && !m.once && !m.loc && !m.ttl).slice(-keepN);
         const text = await pack({ ...base, chats: ch }); if (text.length <= PART * MAXPARTS) return { base, ch, text }; }
       const text = await pack({ ...base, extra: {}, chats: {} }); return { base, ch: {}, text }; }
     async function save(force) {
@@ -1692,7 +1730,7 @@ window.HushMsg = function (A) {
         <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class=hm-btn id=cn-now>Reconnect now</button><button class="hm-btn ghost" id=cn-id>New Tor circuit</button><button class="hm-btn ghost" id=cn-check>Run a check</button></div></div>
       <div class=hm-card><h3>Relays</h3>${rs.map(u => { const [k, t] = relayLine(u); return `<div class=hm-opt>${dot(k)}<div><b>${esc(u.replace(/^wss:\/\//, ''))}</b><small>${esc(t)}</small></div>${RELAYS_DEFAULT.includes(u) ? '' : `<button class="hm-btn ghost" data-rm="${esc(u)}">Remove</button>`}</div>`; }).join('')}
         <div style="display:flex;gap:8px;margin-top:12px"><input class=hm-in id=cn-url placeholder="wss://your-relay.example" style="flex:1;margin:0"><button class=hm-btn id=cn-add>Add</button></div>
-        <p style="font-size:12px;margin:10px 0 0">Relays only pass along sealed messages they can’t read. Having several means one going down doesn’t matter.</p></div>
+        <p style="font-size:12px;margin:10px 0 0">Relays only pass along sealed messages they can’t read. They can see which Hush ID a message is for, but not who sent it: what you send leaves on a separate Tor connection. Having several means one going down doesn’t matter.</p></div>
       <div class=hm-card><h3>When Hush is closed</h3>${A.mobile ? '<p>Calls ring while Hush is open or in the background. If you swipe Hush away from your recent apps, or your phone force-stops it, they can’t reach you.</p>' : `<div class=hm-opt style="margin:0"><div><b>Keep running in the tray</b><small>Closing the window keeps Hush near the clock, so calls and messages still arrive. Quit from that icon.</small></div><button class="hm-btn ${p.keepRunning ? '' : 'ghost'}" id=cn-keep>${p.keepRunning ? 'On' : 'Off'}</button></div>`}</div>
       <div class=hm-card><h3>Calls</h3><p>Voice and video calls are end-to-end encrypted. The ringing travels through Tor like messages, but the call itself goes straight between your devices, so it can’t use Tor. Choose what that reveals:</p>
         ${[['lan', 'Same network only', 'Works when you’re both on the same Wi-Fi. They see only your address inside that network.'], ['stun', 'Public helper server', 'Works anywhere, but shows your IP address to the person you call and to the helper (Google).'], ['turn', 'My own relay server', 'Works anywhere and hides your IP address from them. You supply a TURN server.']].map(([k, t, d]) => `<div class=hm-opt><div><b>${t}</b><small>${d}</small></div><button class="hm-sw ${(p.callMode || 'lan') === k ? 'on' : ''}" data-cm="${k}" aria-label="${t}"></button></div>`).join('')}
@@ -1704,10 +1742,10 @@ window.HushMsg = function (A) {
     q('#cn-keep') && (q('#cn-keep').onclick = async () => { const on = !prefs().keepRunning; try { await A.inv('keep_running', { on }); } catch (e) { return A.toast('This computer has no tray for Hush to sit in'); } LS.set('prefs', { ...prefs(), keepRunning: on }); repaint(); });
     q('#cn-check').onclick = () => check.open();
     q('#cn-now').onclick = () => { kick(); A.toast('Reconnecting…'); setTimeout(() => view.screen === 'conn' && repaint(), 1500); };
-    q('#cn-id').onclick = async () => { try { await A.inv('tor_new_identity'); } catch {} kick(); A.toast('New Tor circuit'); };
+    q('#cn-id').onclick = async () => { try { await A.inv('tor_new_identity'); } catch {} for (const k of Object.keys(conns)) dropConn(k); setStatus('connecting'); for (const u of relays()) openRelay(u); A.toast('New Tor circuits'); };
     q('#cn-add').onclick = () => { const v = q('#cn-url').value.trim(); if (!/^wss:\/\/[a-z0-9.-]+(:\d+)?(\/\S*)?$/i.test(v)) return A.toast('A relay address starts with wss://'); if (rs.includes(v)) return A.toast('Already added');
       LS.set('relays', [...rs, v]); openRelay(v, 0); repaint(); };
-    view.el.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { const u = b.dataset.rm; LS.set('relays', rs.filter(x => x !== u)); const c = conns[u]; if (c && c.id != null) { delete byId[c.id]; A.inv('msg_ws_close', { id: c.id }).catch(() => {}); } if (c) c.tok = (c.tok || 0) + 1; delete conns[u]; repaint(); });
+    view.el.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { const u = b.dataset.rm; LS.set('relays', rs.filter(x => x !== u)); for (const l of ['', 'out|', 'sub|', 'bk|']) dropConn(l + u); repaint(); });
     clearTimeout(drawConn.t); drawConn.t = setTimeout(() => { if (view.open && view.screen === 'conn') repaint(); }, 4000);
   }
   function drawMe() {
@@ -1737,9 +1775,10 @@ window.HushMsg = function (A) {
       <div class=hm-card><h3>Link another device</h3><p>Use the same Hush ID on your phone and computer — contacts, chats and Echo come along, and new messages arrive on both.</p><button class=hm-btn id=hm-lk>Link a device</button></div>
       <div class=hm-card><h3>Back up your Hush ID</h3><p>Without a backup, losing this device means losing your ID — there’s no account to recover. Your backup restores your ID${hooks.backup.length ? ', contacts and Echo profile' : ' and contacts'} on any device.</p>
         <button class=hm-btn data-go=backup>Back up now</button></div>
-      <div class=hm-card><h3>Privacy</h3><p><span class=hm-tor>Tor only</span> Every connection goes through Tor. Messages, photos and files are end-to-end encrypted (NIP-44), sealed and gift-wrapped (NIP-59); 1-to-1 chats add a post-quantum layer (ML-KEM-768) once both sides have it, and relayed by ${relays().length} independent relays.</p>
+      <div class=hm-card><h3>Privacy</h3><p><span class=hm-tor>Tor only</span> Every connection except calls goes through Tor. Messages, photos and files are end-to-end encrypted (NIP-44), sealed and gift-wrapped (NIP-59); 1-to-1 chats add a post-quantum layer (ML-KEM-768) once both sides have it, and relayed by ${relays().length} independent relays.</p>
+      <p>Location and camera details are removed from photos and phone videos before they are sent. Other files go as they are.</p>
       <p>The mic and camera are used only while you hold a record button. Recordings are made and encrypted on this device; Hush keeps no copies and sends nothing anywhere else.</p>
-      <p style="margin:0">Your secret key is kept in ${A.mobile ? 'the Android Keystore' : 'your operating system’s protected storage'} and never leaves this device unless you make a backup.</p></div>
+      <p style="margin:0">Your secret key is kept in ${A.mobile ? 'the Android Keystore' : 'your operating system’s protected storage'} and leaves this device only when you back it up or link another device.</p></div>
       <div class=hm-card><h3>Start over</h3><p>Deletes your ID, contacts, groups, photos and every message on this device.</p><button class="hm-btn ghost" id=hm-reset style="color:#ef4444">Delete everything</button></div></div></div>`;
     wireCommon();
     view.el.querySelectorAll('[data-pref]').forEach(b => b.onclick = () => { const q = prefs(); q[b.dataset.pref] = !q[b.dataset.pref]; LS.set('prefs', q); syncLive(); repaint(); });

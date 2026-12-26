@@ -14,6 +14,8 @@ capture_tab
 check_update
 clear_data
 close_tab
+copy_secret
+danger_allow
 download_open
 download_read
 download_reveal
@@ -73,11 +75,13 @@ set_split_more
 set_split_ratio
 set_web_prefs
 set_zoom
+shield
 show_content
 site_dark
 site_icon
 split_swap
 start_picker
+store_fresh
 suggest
 switch_tab
 toggle_fullscreen
@@ -87,6 +91,3 @@ tor_start
 tor_state
 update_lists
 watch_check
-store_fresh
-danger_allow
-copy_secret

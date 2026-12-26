@@ -34,11 +34,13 @@ with sync_playwright() as p:
     ok('message waits in the outbox while no relay is open',len(ob())>=1 and not pg.evaluate("window.__sent.some(x=>x[1][0]==='EVENT')"))
     pg.reload(); pg.wait_for_timeout(2500)   # app restart
     ok('outbox survives a restart',len(ob())>=1)
-    fire(pg,{'id':1,'t':'open'}); pg.wait_for_timeout(600)
+    done=0
+    for _ in range(4):   # inbox connections first, then the separate ones for outgoing messages
+        n=pg.evaluate('window.__n'); [fire(pg,{'id':i+1,'t':'open'}) for i in range(done,n)]; done=n; pg.wait_for_timeout(700)
     ev=pg.evaluate("window.__sent.filter(x=>x[1][0]==='EVENT').map(x=>x[1][1])")
     ok('stored message is sent when a relay connects',len(ev)>=1 and ev[0]['kind']==1059)
     eid=ev[0]['id'] if ev else ''
-    fire(pg,{'id':1,'t':'msg','d':json.dumps(['OK',eid,True,''])}); pg.wait_for_timeout(500)
+    [fire(pg,{'id':1,'t':'msg','d':json.dumps(['OK',e['id'],True,''])}) for e in ev]; pg.wait_for_timeout(500)
     ok('outbox clears once the relay confirms',eid not in ob())
     st=pg.evaluate("Object.values(JSON.parse(localStorage.getItem('hush.msg.chats')||'{}')).flat().map(m=>m.status)")
     ok('message shows as sent',st and st[-1]=='sent')

@@ -114,6 +114,11 @@ mod tests { use super::*;
     #[test] fn routes_per_site() {
         assert_eq!(site("www.example.com"), "example.com"); assert_eq!(site("news.bbc.co.uk"), "bbc.co.uk"); assert_eq!(site("192.168.1.1"), "192.168.1.1"); assert_eq!(site("abc.onion"), "abc.onion");
         visit("a.first.example"); visit("second.example"); let s = SITES.lock(); assert!(s["first.example"] != s["second.example"]); assert!(!s.contains_key("third.example"));
+    }
+    #[test] fn lanes_never_share_a_route() {
+        let t = |l, h| lane_token(l, h);
+        assert!(t("ws", "relay.a.example") == t("ws", "relay.a.example")); assert!(t("ws", "relay.a.example") != t("ws-out", "relay.a.example"));
+        assert!(t("ws", "relay.a.example") != t("ws", "relay.b.test")); assert!(t("ws", "relay.p.example") != t("web", "files.p.example")); assert!(t("once", "x.example") != t("once", "x.example"));
     } }
 
 /// New identity: every new connection uses fresh Tor circuits (new exit, new IP). Tabs should be reloaded.
@@ -123,7 +128,7 @@ pub async fn tor_new_identity(app: AppHandle) -> Result<(), String> {
     if t.client.is_none() { return Err("Tor isn’t on".into()); }
     t.iso = Some(IsolationToken::new());
     drop(t); SITES.lock().clear();
-    *MSG_ISO.lock() = IsolationToken::new();   // Murmur's connections too (they reconnect on fresh circuits)
+    LANES.lock().clear();   // Murmur's connections too (they reconnect on fresh circuits)
     status(&app, "ready", "New identity — reload pages to use it");
     Ok(())
 }
@@ -133,14 +138,20 @@ pub fn tor_state() -> serde_json::Value {
     serde_json::json!({ "on": t.client.is_some(), "port": t.port, "starting": t.starting })
 }
 /// A direct Tor stream to host:port (used by the messenger; always isolated from browsing circuits).
-pub async fn connect(app: &AppHandle, host: &str, port: u16) -> Result<arti_client::DataStream, String> {
+/// `lane` says what it is for. Every lane has a route of its own to every site, so a server (or two run by the same people) can't tell that
+/// your inbox, the messages you send, your backup and your uploads belong together. "once" is a fresh route each time.
+pub async fn connect(app: &AppHandle, host: &str, port: u16, lane: &str) -> Result<arti_client::DataStream, String> {
     if TOR.lock().client.is_none() { tor_start(app.clone()).await?; }
     let client = TOR.lock().client.clone().ok_or("Tor isn’t connected")?;
     let mut prefs = StreamPrefs::new();
-    prefs.set_isolation(*MSG_ISO.lock());
+    prefs.set_isolation(lane_token(lane, host));
     client.connect_with_prefs((host, port), &prefs).await.map_err(|e| format!("Tor couldn’t reach {host}: {e}"))
 }
-static MSG_ISO: LazyLock<Mutex<IsolationToken>> = LazyLock::new(|| Mutex::new(IsolationToken::new()));
+static LANES: LazyLock<Mutex<std::collections::HashMap<String, IsolationToken>>> = LazyLock::new(Default::default);
+fn lane_token(lane: &str, host: &str) -> IsolationToken {
+    if lane == "once" { return IsolationToken::new(); }
+    let mut l = LANES.lock(); if l.len() > 1000 { l.clear(); } *l.entry(format!("{lane}|{}", site(host))).or_insert_with(IsolationToken::new)
+}
 pub fn port() -> Option<u16> { let t = TOR.lock(); (t.client.is_some() && t.port != 0).then_some(t.port) }
 
 

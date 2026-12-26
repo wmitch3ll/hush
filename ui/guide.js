@@ -31,7 +31,7 @@ window.HUSH_GUIDE = (() => {
       L('levels', 'Security levels', ['Lock things down on sketchy sites', 'Maximum protection while on public Wi-Fi'],
         ['Settings › Security level: Standard for everyday, Safer turns off risky page features (like WebAssembly) on every site, Safest also turns JavaScript off except on sites you allow.', 'With Safest on, allow a site you trust from its shield › JavaScript.'],
         ['Settings › Security level: Standard, Safer or Safest — the same as on the phone. Allow JavaScript per site from the shield.'], 'settings',
-        'Fingerprint protection is always on: sites see slightly randomized graphics and hardware details, so they can’t recognize your device across the web.'),
+        'Fingerprint protection is always on: sites see slightly randomized graphics and hardware details, which makes your device harder to recognize across the web.'),
       L('tor', 'Tor mode', ['Hide your IP address and location', 'Open a site that’s blocked on your network', 'Visit .onion sites'],
         ['Tap the onion to turn Tor on — the bar changes colour while you’re on Tor.', 'Pages are a little slower because they bounce through three relays around the world.', 'Want one site to always use Tor? Open its shield › Always open in Tor.', 'In Tor every Hush user looks the same to websites (same time zone, screen size and fonts), so you blend in.'],
         ['Click the onion or open a Tor tab from the command bar. Tor tabs are private and never touch your normal sign-ins.', 'Set a site to always open in Tor from its shield.'], 'tor'),

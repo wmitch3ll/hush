@@ -79,6 +79,9 @@ if "HushWidget" not in s:
 if "HushMessages" not in s:
     s=s.replace("</application>","""        <service android:name="app.hush.browser.HushMessages" android:exported="false" android:foregroundServiceType="remoteMessaging" />
     </application>""",1)
+if "MetricsOptOut" not in s:   # Android's web engine sends no usage statistics about Hush to Google
+    s=s.replace("</application>","""        <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
+    </application>""",1)
 if "HushDownloads" not in s:
     s=s.replace("</application>","""        <service android:name="app.hush.browser.HushDownloads" android:exported="false" android:foregroundServiceType="dataSync" />
     </application>""",1)

@@ -124,7 +124,7 @@ function startTour(){touring=true;show(null);syncNative();const u0=(T()||{}).url
     {title:"You’re splitting!",text:"Tap a half to give it the sound — it gets a blue ring and the other keeps playing quietly. Tap the picture with the ring to play or pause, and use the little bar for volume and seeking. Drag the line to resize; hold a half to swap them. In ⋯ › Split screen: Spotlight layout, keep the screen awake, and Scenes to save the setup.",place:"bottom",before:()=>show(null)},
     // 3. Privacy
     {sel:"#tb-menu",title:"The menu",text:"Tor, private tabs, Murmur, Echo, the assistant, split screen and settings all live here.",doText:"Tap the menu button",before:()=>show(null),until:()=>sheet==="menu"},
-    {sel:"#m-tor",title:"Tor in one switch",text:"Tor bounces your connection through 3 relays so sites can’t see your IP address or location. Pages load a bit slower; every Hush user on Tor looks the same to websites.",doText:"Flip the Tor switch (or Skip)",before:menu,until:()=>torOn!==tor0},
+    {sel:"#m-tor",title:"Tor in one switch",text:"Tor bounces your connection through 3 relays so sites can’t see your IP address or location. Pages load a bit slower. Hush also hides your language, time zone and screen size, but a site can still tell that you use Hush.",doText:"Flip the Tor switch (or Skip)",before:menu,until:()=>torOn!==tor0},
     {sel:"#m-new",title:"Private tabs",text:"A private tab keeps nothing — no history, and its cookies are gone when you close it. Hold a tab › Self-destruct to have any tab close and wipe itself after a set time.",before:menu},
     {sel:"#url",title:"Commands — and the panic button",text:"Holding the address bar opens Commands: type what you want — “split”, “dark”, “sleep timer”, a friend’s name. “Panic” closes every private tab and locks Murmur in one tap.",doText:"Hold the address bar",before:()=>show(null),until:()=>sheet==="cmd"},
     // 4. Apps
@@ -670,7 +670,7 @@ function drawSettings(){const el=$("#settings"),s=state.settings,sw=(k,on)=>`<bu
    <button class="item" id="s-bangs"><div>Search shortcuts<small>type !w for Wikipedia, !yt YouTube, !a Amazon, !gh GitHub, !r Reddit, !m maps, !i images… ${pref("bangs")?"· yours: "+esc(pref("bangs").split("|").map(x=>"!"+x.split("=")[0]).join(" ")):"· tap to add your own"}</small></div></button>
    ${s.search==="custom"?`<input class="txt" id="s-custom" placeholder="https://example.com/search?q=%s" value="${esc(s.custom_search)}">`:""}
    <h3>Privacy</h3>
-   ${item("Fingerprint protection","Each site sees slightly different device details, so trackers can’t follow you between sites",`<button class="sw ${pref("fp")!=="off"?"on":""}" id="s-fp"></button>`)}
+   ${item("Fingerprint protection","Each site sees slightly different device details, which makes you harder to follow between sites",`<button class="sw ${pref("fp")!=="off"?"on":""}" id="s-fp"></button>`)}
    <button class="item" id="s-lists"><div>Update filter lists<small>ads, trackers and cookie banners</small></div></button>
    <button class="item" id="s-clear"><div>Clear browsing data<small>cookies · cache · site storage</small></div></button>
    ${allow.size?[...allow].map(h=>item(esc(h),"Shield off on this site",`<button class="btn sm" data-allow="${esc(h)}">Turn on</button>`)).join(""):item("Shield exceptions","None — the shield is on everywhere")}
@@ -684,7 +684,7 @@ function drawSettings(){const el=$("#settings"),s=state.settings,sw=(k,on)=>`<bu
    ${item("Video controls","Speed, ±10 s, loop and pop-out on any video",sw("video_bar",pref("video_bar")!=="off"))}
    ${item("Bottom toolbar","Back, forward, new tab, tabs and menu",sw("toolbar",pref("toolbar")!=="off"))}${pref("toolbar")!=="off"?item("Hide toolbar while scrolling","Slides away as you scroll down, back when you scroll up",sw("tools_autohide",pref("tools_autohide")==="true")):""}
    ${item("YouTube quality","Videos start at this quality",seg("video_quality",[["1080","1080p"],["720","720p"],["auto","Auto"]]))}
-   <div class="item" style="flex-direction:column;align-items:stretch;gap:8px"><div style="width:100%">Warn about dangerous sites<small>Checked on this phone against a list of phishing and malware sites. The address is never sent anywhere; the list is refreshed once a day from GitHub.</small></div>${seg("danger",[["on","On"],["off","Off"]])}</div>
+   <div class="item" style="flex-direction:column;align-items:stretch;gap:8px"><div style="width:100%">Warn about dangerous sites<small>Checked on this phone against a list of phishing and malware sites. Hush never sends the address anywhere; the list is refreshed once a day from GitHub. Outside Tor mode, Android’s own check may send Google a short piece of a suspicious address’s fingerprint.</small></div>${seg("danger",[["on","On"],["off","Off"]])}</div>
    <div class="item" style="flex-direction:column;align-items:stretch;gap:8px"><div style="width:100%">Security level<small>Standard: everything works · Safer: no JavaScript on unencrypted pages · Safest: JavaScript only on sites you allow</small></div>${seg("sec_level",HX.SEC)}</div>
    <div class="item" style="flex-direction:column;align-items:stretch;gap:8px"><div style="width:100%">When you leave a playing video<small>Ask each time · a mini player you can drag and resize · keep playing in the background · or stop</small></div>${seg("video_leave",HX.LEAVE)}</div>
    ${item("Change watch","Get told when a price or text changes",'<button class="btn sm" id="s-watch">Open</button>')}
@@ -695,7 +695,7 @@ function drawSettings(){const el=$("#settings"),s=state.settings,sw=(k,on)=>`<bu
    <h3>Help</h3><button class="item" id="s-guide"><div>Hush guide &amp; tutorial<small>Every feature, what it’s good for, and how to use it — step by step</small></div><span style="color:var(--mute)">›</span></button>
    <button class="item" id="s-report"><div>Report a problem<small>Goes straight to the developer — encrypted, through Tor</small></div><span style="color:var(--mute)">›</span></button>
    <button class="item" id="s-tour"><div>Replay the welcome walkthrough<small>Hands-on: try each main feature yourself (2 minutes)</small></div><span style="color:var(--mute)">›</span></button>
-   <p style="color:var(--mute);font-size:12px;text-align:center;margin-top:14px">Hush keeps everything on this device. No accounts, no tracking.</p>`;
+   <p style="color:var(--mute);font-size:12px;text-align:center;margin-top:14px">No accounts, no tracking. What Hush connects to is listed under About.</p>`;
   wire(el);
   el.querySelectorAll(".seg button").forEach(b=>b.onclick=async()=>{await setPref(b.dataset.k,b.dataset.v);drawSettings();render()});
   el.querySelectorAll("[data-color]").forEach(b=>b.onclick=async()=>{await setPref("color",b.dataset.color);drawSettings()});
@@ -772,9 +772,7 @@ async function drawAbout(){const el=$("#about");let info={build:"?"};try{info=aw
    <button class="item" id="a-upd"><div>Check for updates<small id="a-updt">Looks for a newer test build on GitHub</small></div></button>
    <button class="item" id="a-def"><div>Make Hush your default browser<small id="a-deft">Links from other apps open here</small></div></button>
    <h3>Privacy policy</h3>
-   <div class="item" style="display:block;font-size:13px;line-height:1.6">Hush collects nothing. There are no accounts, no analytics, no crash reports and no Hush servers.
-    Your bookmarks, settings and (if you turn it on) history stay on this phone. Hush only connects to the sites you visit, and — when you ask —
-    to the filter-list sites (easylist.to, fanboy.co.nz, ublockorigin.github.io) and to GitHub to check for updates.</div>
+   <div class="item" style="display:block;font-size:13px;line-height:1.6">${HX.privacyHTML()}</div>
    <h3>Open-source licenses</h3>
    <div class="item" style="display:block;font-size:12.5px;line-height:1.7">Hush is free software under the <b>GNU GPL v3</b>.<br>
     uBlock Origin scriptlets & filter lists — GPL v3, © Raymond Hill & contributors<br>adblock-rust — MPL 2.0, © Brave Software<br>

@@ -95,7 +95,7 @@ window.HushEcho = function (A) {
     const authors = [...new Set([...follows(), ...M.friends().filter(pk => profiles()[pk]?.public)])];
     const f = [{ kinds: [K_POST, 5], '#p': [me()], limit: 200 }, { kinds: [K_LIKE, K_REPOST, K_VOTE], '#p': [me()], limit: 300 }];
     if (authors.length) f.push({ kinds: [K_POST, K_REPOST, 5], authors, limit: 400 }, { kinds: [K_PROFILE], authors, '#d': ['echo'] });
-    if (prof()?.public) f.push({ kinds: [K_LIKE], '#p': [me()] });
+    if (prof()?.public) M.req('echo-likes', [{ kinds: [K_LIKE], '#p': [me()] }], onPublic, null, '');   // names you, so it stays off the reading connection
     if (subbed) M.unreq('echo-home'); subbed = true;
     M.req('echo-home', f, onPublic);
   }
@@ -122,7 +122,8 @@ window.HushEcho = function (A) {
     if (opt.reply) { tags.push(['e', opt.reply.id, '', 'reply'], ['p', opt.reply.pk]); }
     if (opt.exp) tags.push(['expiration', String(now() + opt.exp)]);
     if (opt.file) { A.toast('Encrypting & uploading photo through Tor…');
-      const small = await M.shrink(opt.file, 1600, 0.8).catch(() => opt.file); const meta = await M.uploadEncrypted(small); tags.push(['hush-img', JSON.stringify(meta)]); }
+      const small = await M.shrink(opt.file, 1600, 0.8).catch(() => null);   // redrawing it is also what removes the location and camera details
+      if (!small) return A.toast('That picture format isn’t supported — try a JPEG or PNG'); const meta = await M.uploadEncrypted(small); tags.push(['hush-img', JSON.stringify(meta)]); }
     const pub = opt.aud === 'public';
     if (pub) { for (const w of words(text)) tags.push(['t', w]); tags.push(['t', 'hush-echo']);
       const ev = M.broadcast(M.sign({ kind: K_POST, content: text, tags })); savePost({ ...fromEvent(ev, 'public'), mine: true }); }
@@ -159,7 +160,7 @@ window.HushEcho = function (A) {
       LS.set('shared', [...shared, ...fresh]); }
     const last = LS.get('kept', 0); if (Date.now() - last < 20 * 3600e3) return; LS.set('kept', Date.now());
     const pub = mine.filter(p => p.aud === 'public' && p.ev); if (pub.length) { const have = new Set();
-      M.req('echo-keep', [{ ids: pub.map(p => p.id).slice(0, 300) }], e => have.add(e.id), () => { M.unreq('echo-keep'); pub.filter(p => !have.has(p.id)).forEach(p => M.broadcast(p.ev)); }); }
+      M.req('echo-keep', [{ ids: pub.map(p => p.id).slice(0, 300) }], e => have.add(e.id), () => { M.unreq('echo-keep'); pub.filter(p => !have.has(p.id)).forEach(p => M.broadcast(p.ev)); }, ''); }
     if (prof().public) publishProfile();
   }
 

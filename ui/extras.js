@@ -598,7 +598,7 @@ window.HushX = function (A) {
         ${o.site && o.site() ? `<label style="display:flex;gap:10px;align-items:flex-start"><input type=checkbox id=rp-site style="margin-top:3px"><span>Include the site I’m on<br><small style="color:var(--mute)">${esc(o.site())} — only if the problem is on this site</small></span></label>` : ''}
       </div>
       <button data-send style="all:unset;cursor:pointer;text-align:center;padding:13px;border-radius:14px;background:var(--mur-d,#17796e);color:#fff;font-weight:700">Send report</button>
-      <p style="margin:0;color:var(--mute);font-size:12.5px">It arrives as a Murmur message, so the developer can reply to you right there. Nothing else about you is sent.</p></div>`;
+      <p style="margin:0;color:var(--mute);font-size:12.5px">It arrives as a Murmur message, so the developer can reply to you right there. It carries your Hush ID and Murmur name, and what is ticked above. Error messages can mention a page you had open.</p></div>`;
       el.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { const t = el.querySelector('#rp-t').value; kind = b.dataset.k; draw(); el.querySelector('#rp-t').value = t; });
       el.querySelector('[data-x]')?.addEventListener('click', () => o.close());
       el.querySelector('[data-send]').onclick = async () => {
@@ -904,6 +904,26 @@ window.HushX = function (A) {
     M.onSync((j, at) => syncOnMsg(j, at));
     setTimeout(syncTick, 4000); SY.timer = setInterval(syncTick, 6000);
   }
+  // ---------------- Privacy policy. Everything Hush can ever contact is listed here; tests/privacy.test.js fails if the code names a host that isn't.
+  const NET = [
+    ['Sites you visit', 'Directly, or through Tor in Tor tabs and Tor mode. They see your internet address unless Tor is on.'],
+    ['Your search engine', 'Only what you search for. Nothing is sent while you type.'],
+    ['Murmur and Echo', 'Relays (relay.damus.io, nos.lol, relay.primal.net, offchain.pub) and file hosts (blossom.band, blossom.primal.net, nostr.download), always through Tor. They hold sealed messages they can’t read, but they can see which Hush ID a message is for.'],
+    ['Public posts in Echo', 'Bluesky (public.api.bsky.app) and mastodon.social, through Tor. A clock check also uses mastodon.social.'],
+    ['Calls', 'Straight between the two devices, not through Tor. “Public helper server” also uses Google’s (stun.l.google.com).'],
+    ['Site icons', 'Fetched from each site through Tor.'],
+    ['GitHub', 'Once a day for the list of dangerous sites (not while Tor is on), and when you check for updates or download one. raw.githubusercontent.com, api.github.com, github.com.'],
+    ['Ad-block lists', 'When you press Update: easylist.to, secure.fanboy.co.nz, ublockorigin.github.io.'],
+    ['Scores and sports news', 'Only if you open Game Day or turn scores on: ESPN (site.api.espn.com) and hyperfeast.com, directly.'],
+    ['AI assistant', 'On this device: the model is downloaded once, directly, from huggingface.co and cdn.jsdelivr.net, then nothing is sent. With Groq (api.groq.com): Groq sees what you ask.'],
+    ['Password breach check', 'When you press it: five characters of a password’s fingerprint go to api.pwnedpasswords.com, directly. Never the password.'],
+    ['Page watch and feeds', 'The pages and feeds you chose, in the background.']];
+  const privacyHTML = () => `<p style="margin:0 0 10px">Hush has no servers, no accounts, no analytics and no crash reports of its own. Bookmarks, settings and (if you turn it on) history stay on this ${A.mobile ? 'phone' : 'computer'}, encrypted. Murmur also keeps an encrypted copy of your contacts and recent messages on its relays, so your 24 words can bring them back; you can turn that off under Back up your Hush ID.</p>
+    <details><summary style="cursor:pointer;font-weight:650">Everything Hush connects to</summary><div style="display:grid;gap:9px;margin-top:10px">${NET.concat(A.mobile ? [] : [['Extensions', 'Google’s store (clients2.google.com), when you add or update one.']]).map(([a, b]) => `<div><b>${a}</b><br>${b}</div>`).join('')}</div></details>
+    <details style="margin-top:8px"><summary style="cursor:pointer;font-weight:650">What ${A.mobile ? 'Android' : 'Windows'} itself may send</summary><div style="margin-top:10px">${A.mobile
+      ? 'Pages are shown by Android’s own web engine, made by Google. Hush opts out of its usage statistics. Outside Tor mode, Google’s Safe Browsing stays on: if an address looks suspicious, a short piece of its fingerprint may be sent to Google.'
+      : 'Pages are shown by Microsoft’s WebView2. Hush turns off its crash reports, its phishing service and its password saving. Microsoft still collects what it calls required diagnostic data, and more if “Optional diagnostic data” is on in Windows Settings › Privacy & security. No app can switch that off.'}</div></details>
+    <p style="margin:10px 0 0">Hush makes you much harder to track, but not invisible. For the strongest anonymity use Tor Browser.</p>`;
   if (!A.alert) A.alert = (t, x) => A.toast(t + ': ' + x);
   if (window.HUSH_SCORES) setTimeout(() => { try { HUSH_SCORES.watch(A); } catch (e) {} }, 6000);
 
@@ -927,6 +947,6 @@ window.HushX = function (A) {
       const r = b.closest('.item'); if (A.mobile && r && !r.dataset.tap) { r.dataset.tap = 1; r.addEventListener('click', e => { if (!e.target.closest('button,a,input,select,textarea,label')) b.click(); }); } });
     root.querySelectorAll('select,textarea,input:not([type=hidden])').forEach(e => { if (e.getAttribute('aria-label') || e.placeholder || e.title || e.closest('label')) return; const n = nameOf(e); if (n) e.setAttribute('aria-label', n); });
   }
-  return { menu, a11y, dl: { items: DL.items, event: dlEvent, list: dlList, drop: o => { DL.o = o; }, active: () => dlActive().length, get all() { return DL.items; } }, fav, favSet, favStyle, syncInit, syncSendTab, syncInbox, otherDevices, syncTabsSource, siteHit, privacyReport, ai, aiName, aiRename, assistant, reportForm, devId: () => DEV_ID, errLog: () => errLog.slice(), settingsSearch, tour, TOR_INFO, mediaPrompt, LEAVE, SEC, bump, report, tabNote, home, boost, archiveSweep, archivePanel, markup, host, esc, gesture, gesturePanel, ACTIONS, applyLook, lookPicker, LOOKS,
+  return { menu, a11y, dl: { items: DL.items, event: dlEvent, list: dlList, drop: o => { DL.o = o; }, active: () => dlActive().length, get all() { return DL.items; } }, fav, favSet, favStyle, syncInit, privacyHTML, syncSendTab, syncInbox, otherDevices, syncTabsSource, siteHit, privacyReport, ai, aiName, aiRename, assistant, reportForm, devId: () => DEV_ID, errLog: () => errLog.slice(), settingsSearch, tour, TOR_INFO, mediaPrompt, LEAVE, SEC, bump, report, tabNote, home, boost, archiveSweep, archivePanel, markup, host, esc, gesture, gesturePanel, ACTIONS, applyLook, lookPicker, LOOKS,
     destructSweep, destructLabel, DESTRUCT, watchAdd, watchSweep, watchPanel, watchCount, syncLink, LS };
 };

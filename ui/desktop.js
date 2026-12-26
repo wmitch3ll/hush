@@ -188,7 +188,12 @@ function startTour(){touring=true;closePanel(true);sync();const u0=(tab(cur)||{}
     {title:'You’re set ',text:'That’s the tour. Open the guide any time for more detail and examples.',place:'center',last:true,
      extra:b=>{const g=document.createElement('button');g.textContent='Open the guide';g.onclick=()=>{document.getElementById('hc')?.remove();fin();openPanel('guide')};b.querySelector('.hc-row').insertBefore(g,b.querySelector('[data-a=back]'))}}
   ],{onEnd:fin})}
-function draw(){
+// Out of screenshots, screen sharing and Recall while something private is on screen (Settings › Hide private screens).
+let shieldWas=false;function shield(){const p=pref('shield')||'on';let on=p=='all';if(p=='on'){let cv=true;try{cv=JSON.parse(localStorage.getItem('hush.msg.prefs')||'{}').curtain!==false}catch(e){}
+  on=panel=='vault'||cv&&(dockTab=='murmur'||dockTab=='echo'||dockTab=='notes')||[cur,split,...splitMore].some(i=>{const t=i&&tab(i);return t&&(t.priv||t.tor)})}
+  if(on!==shieldWas){shieldWas=on;inv('shield',{on}).catch(()=>{})}}
+setInterval(shield,700);
+function draw(){shield();
   const box=$('#tabs');box.textContent='';const horiz=tabsPos()=='top'||tabsPos()=='bottom';
   inWs().forEach((t,i)=>{const d=document.createElement('div');const h=hostOf(t.url).replace(/^www\./,'');
     if(t.sleeping)d.style.opacity='.45';
@@ -690,8 +695,7 @@ function renderSend(){const p=$('#panel'),r=HX.syncLink(tabs);
 async function renderAbout(){const p=$('#panel');let info={build:'dev',platform:''};try{info=await inv('app_info')}catch(e){}
   p.innerHTML=`<h2>About Hush ${closeBtn}</h2><div style="text-align:center;margin-bottom:14px"><div style="font:300 48px/1 ui-serif,'Times New Roman',Georgia,serif">hush.</div><small style="color:var(--mute)">Build ${esc(info.build)} · ${esc(info.platform)}</small></div>
   ${row('Updates','<span id=a-up>Check GitHub for a newer build</span>','<button class=btn id=a-chk>Check</button>')}
-  <h3>Privacy policy</h3><div class=row style="display:block;line-height:1.6">Hush collects nothing. No accounts, no analytics, no crash reports, no Hush servers. Bookmarks, settings and (if you turn it on) history stay on this computer.
-   Hush only connects to the sites you visit and — when you ask — to the filter-list sites (easylist.to, fanboy.co.nz, ublockorigin.github.io) and GitHub for updates.</div>
+  <h3>Privacy policy</h3><div class=row style="display:block;line-height:1.6">${HX.privacyHTML()}</div>
   <h3>Open-source licenses</h3><div class=row style="display:block;line-height:1.8;font-size:12px">Hush is free software under the <b>GNU GPL v3</b> (see LICENSE).<br>uBlock Origin scriptlets & filter lists — GPL v3, © Raymond Hill & contributors<br>adblock-rust — MPL 2.0, © Brave Software<br>
    EasyList, EasyPrivacy — GPL v3 / CC BY-SA 3.0<br>Fanboy’s Cookie List — © Fanboy<br>Tauri, wry, tao, webview2-com, windows-rs — MIT / Apache 2.0<br>QR code generator after Project Nayuki — MIT</div>`;
   $('#a-chk').onclick=async()=>{$('#a-up').textContent='Checking…';try{const u=await inv('check_update');if(!u.newer){$('#a-up').textContent=`You’re up to date (latest: ${u.latest})`;return}
@@ -777,7 +781,8 @@ function renderSettings(){
   ${row('Clean links','Removes tracking tags (utm, fbclid, gclid…) from links you open and copy',sw('clean_links',pref('clean_links')!='off'))}
   ${row('Video controls','Speed, ±10 s, loop and pop-out on any video',sw('video_bar',pref('video_bar')!='off'))}
   ${row('YouTube quality','Videos start at this quality instead of YouTube’s low automatic pick',seg('video_quality',[['1080','1080p'],['720','720p'],['1440','1440p'],['2160','4K'],['auto','Auto']]))}
-  ${row('Warn about dangerous sites','Checked on this device against a list of phishing and malware sites. The address is never sent anywhere; the list is refreshed once a day from GitHub.',seg('danger',[['on','On'],['off','Off']]))}
+  ${row('Warn about dangerous sites','Checked on this device against a list of phishing and malware sites. Hush never sends the address anywhere; the list is refreshed once a day from GitHub.',seg('danger',[['on','On'],['off','Off']]))}
+  ${row('Hide private screens','Private tabs, Tor tabs, the Vault, Murmur and Echo stay out of screenshots, screen sharing and Windows Recall. The whole Hush window is left out while one of them is open.',seg('shield',[['on','On'],['all','Always'],['off','Off']]))}
   ${row('Security level','Standard: everything works · Safer: no JavaScript on unencrypted pages, no WebAssembly · Safest: JavaScript only on sites you allow (site panel → JavaScript). Stops most browser attacks.',seg('sec_level',HX.SEC))}
   ${row('When you leave a playing video','Ask each time, open the mini player (drag it anywhere, drag its corner to resize), keep it playing in the background, or stop it',seg('video_leave',HX.LEAVE))}
   ${row('Change watch','Get told when a price or text on a page changes','<button class=btn id=s-watch>Open</button>')}
@@ -796,7 +801,7 @@ function renderSettings(){
   <h3>Moving from another browser?</h3>${row('Import from Chrome, Edge, Firefox, Safari','Bookmarks and saved logins','<button class=btn id=s-imp>Import</button>')}${row('Import from Arc','Bring its pinned tabs and folders over as bookmarks.','<button class=btn id=s-arc>Import</button>')}
   <h3>Privacy</h3>
   ${row('Tor','Hide your IP address and location — the onion button (or Ctrl+Shift+O) opens the page in a Tor tab','<button class=btn id=s-tori title="What is Tor?">ⓘ What is Tor?</button>')}
-  ${row('Fingerprint protection','Each site sees slightly different device details, so trackers can’t recognize you across sites. Turn it off per site from the shield if a page misbehaves.',sw('fp',pref('fp')!='off'))}
+  ${row('Fingerprint protection','Each site sees slightly different device details, which makes you harder to recognize from one site to the next. Turn it off per site from the shield if a page misbehaves.',sw('fp',pref('fp')!='off'))}
   ${row('Extensions','Chrome Web Store extensions such as Bitwarden or Dark Reader','<button class=btn id=s-ext>Manage</button>')}
   ${row('Blocked counter','Badge on the shield showing what was blocked on this page',`<button class="sw ${s.counter!==false?'on':''}" id=s-counter aria-label="Blocked counter"></button>`)}
   ${row('Filter lists','Ads, trackers and cookie banners — download the latest',`<button class=btn id=s-lists>Update now</button>`)}

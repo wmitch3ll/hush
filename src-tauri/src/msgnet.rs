@@ -17,7 +17,8 @@ fn ev(app: &AppHandle, id: u32, t: &str, d: &str) {
 
 /// Open wss://relay through Tor. Returns a connection id; frames arrive as `msg-ws {id, t: open|msg|close, d}`.
 #[tauri::command]
-pub async fn msg_ws_open(app: AppHandle, url: String) -> Result<u32, String> {
+pub async fn msg_ws_open(app: AppHandle, url: String, lane: Option<String>) -> Result<u32, String> {
+    let lane = match lane.as_deref() { None | Some("") => "ws", Some("out") => "ws-out", Some("sub") => "ws-sub", Some("bk") => "ws-bk", _ => return Err("bad lane".into()) };
     let u = url::Url::parse(&url).map_err(|e| e.to_string())?;
     if u.scheme() != "wss" { return Err("relays must use wss://".into()); }
     let host = u.host_str().ok_or("no host")?.to_string();
@@ -29,7 +30,7 @@ pub async fn msg_ws_open(app: AppHandle, url: String) -> Result<u32, String> {
         let r: Result<(), String> = async {
             // Connecting can hang for ever on a bad Tor circuit; give up after 75 s so the app retries with a fresh one.
             let up = async {
-            let tor = crate::tor::connect(&app, &host, port).await?;
+            let tor = crate::tor::connect(&app, &host, port, lane).await?;
             let mut roots = rustls::RootCertStore::empty();
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
             let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -87,8 +88,8 @@ pub fn msg_ws_close(id: u32) { if let Some(tx) = CONNS.lock().remove(&id) { let 
 // ---------- Encrypted file hosting (Blossom) over Tor ----------
 // The UI encrypts files (AES-256-GCM) before they get here; servers only ever store random-looking bytes, and every
 // request goes through Tor, so a server sees neither who uploads nor who downloads.
-async fn tls_over_tor(app: &AppHandle, host: &str, port: u16) -> Result<tokio_rustls::client::TlsStream<arti_client::DataStream>, String> {
-    let tor = crate::tor::connect(app, host, port).await?;
+async fn tls_over_tor(app: &AppHandle, host: &str, port: u16, lane: &str) -> Result<tokio_rustls::client::TlsStream<arti_client::DataStream>, String> {
+    let tor = crate::tor::connect(app, host, port, lane).await?;
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -139,7 +140,7 @@ async fn request(app: &AppHandle, method: &str, url: &str, headers: &[(String, S
     let u = url::Url::parse(url).map_err(|e| e.to_string())?;
     if u.scheme() != "https" { return Err("https only".into()); }
     let host = u.host_str().ok_or("no host")?.to_string();
-    let mut s = tls_over_tor(app, &host, u.port().unwrap_or(443)).await?;
+    let mut s = tls_over_tor(app, &host, u.port().unwrap_or(443), if matches!(method, "PUT" | "DELETE") { "once" } else { "web" }).await?;   // two uploads never look like the same person
     let path = match u.query() { Some(q) => format!("{}?{}", u.path(), q), None => u.path().to_string() };
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
     for (k, v) in headers { if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !v.contains(['\r', '\n']) { req.push_str(&format!("{k}: {v}\r\n")); } }
