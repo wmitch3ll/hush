@@ -100,9 +100,14 @@ def frame_host():
             if b'hush-ok' in r.read(): return b
         except Exception as e: note(f'{b}: {str(e)[:80]}')
 FH=frame_host(); ok('a public page service is available for the frame test',FH)
-html=b'<body>hush-frame<img src="https://zzframe.example.net/x.png"><img src="https://ctlframe.example.com/x.png"></body>'
-p2.js("(()=>{const f=document.createElement('iframe');f.src='"+str(FH)+"/base64/"+b64m.urlsafe_b64encode(html).decode()+"';document.body.append(f);const g=document.createElement('iframe');g.sandbox='allow-scripts';g.srcdoc='<img src=https://zzsand.example.net/x.png><img src=https://ctlsand.example.com/x.png>';document.body.append(g);return 1})()"); time.sleep(10)
-note('frame of another site: '+str({k:dns(k+'.example.com') for k in('ctlframe','ctlsand')})); ok('nor from inside a frame of another site',not dns('zzframe.example.net') and not dns('zzsand.example.net'),(dns('zzframe.example.net'),dns('zzsand.example.net')))
+H=str(FH).split('//')[1].split('/')[0]; PIC=FH+('/image/png')
+# the frame (sandboxed, so in a process of its own) loads a picture, lets the parser find another, and asks for a name by script; then says what arrived
+def frame(tag):
+    src="<img src=https://zzparse"+tag+".example.net/x.png><img src=https://ctlparse"+tag+".example.com/x.png><script>new Image().src='https://zzscript"+tag+".example.net/x.png';const i=new Image();i.onload=()=>parent.postMessage('hf loaded','*');i.onerror=()=>parent.postMessage('hf blocked','*');i.src='"+PIC+"?"+tag+"'</script>"
+    r=p2.js("new Promise(r=>{addEventListener('message',e=>{if(String(e.data).startsWith('hf '))r(e.data)});setTimeout(()=>r('no answer'),20000);const g=document.createElement('iframe');g.sandbox='allow-scripts';g.srcdoc="+json.dumps(src).replace('</','<\\/')+";document.body.append(g)})",_t=40); time.sleep(3)
+    return r,{k:dns(k+tag+'.example.'+d) for k,d in (('zzparse','net'),('zzscript','net'),('ctlparse','com'))}
+ui.js("setPref('tor_sites','').then(()=>1)"); a=frame('a'); note('frame, nothing blocked: '+str(a)); ok('the frame test works',a[0]=='hf loaded',a)
+ui.js("setPref('tor_sites','example.net,"+H+"').then(()=>1)"); b=frame('b'); note('frame, sites set to always use Tor: '+str(b)); ok('an always-through-Tor site is not loaded inside a frame of another site',b[0]=='hf blocked',b); ok('nor is its name looked up from there',not b[1]['zzparse'] and not b[1]['zzscript'],b)
 ui.js("setPref('tor_sites','').then(()=>1)")
 # Tor tab, over the real Tor network
 print('starting Tor…',flush=True); t0=time.time()

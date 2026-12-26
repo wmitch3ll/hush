@@ -338,6 +338,7 @@ window.HushMsg = function (A) {
       all[key] = list; LS.set('chats', all); if (view.open) repaint();
     }
   }
+  let strangerRang = 0;
   function arrived(key, r, list, all, preview) {
     list.sort((a, b) => a.at - b.at); if (list.length > 800) list.splice(0, list.length - 800);
     all[key] = list; LS.set('chats', all);
@@ -346,7 +347,8 @@ window.HushMsg = function (A) {
       if (view.open && view.chat === key && document.visibilityState !== 'hidden') sendRead(key);
       else { const un = LS.get('unread', {}); un[key] = (un[key] || 0) + 1; LS.set('unread', un);
         const pn = prefs(), who = isGroup(key) ? chatName(key) + ' · ' + first(r.pubkey) : nameOf(r.pubkey), body = pn.nopreview || lockCfg !== null ? 'New message' : preview.slice(0, 140);
-        if (!pn.nonotif) {
+        const quiet = !members(key).some(openTo) && Date.now() - strangerRang < 60000; if (!members(key).some(openTo) && !quiet) strangerRang = Date.now();   // strangers can make at most one notification a minute
+        if (!pn.nonotif && !quiet) {
           if (A.banner) A.banner({ key, name: who, text: body, ini: initials(isGroup(key) ? chatName(key) : nameOf(r.pubkey)), color: contacts()[r.pubkey]?.aura || '#4F46E5', unread: unreadTotal() });
           else A.toast('' + who + ': ' + body.slice(0, 60));
           if (A.notify && document.visibilityState === 'hidden') A.notify({ key, title: who, text: body, count: un[key] }); }

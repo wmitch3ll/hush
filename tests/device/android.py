@@ -58,7 +58,7 @@ time.sleep(6); pid1=(sh(f'pidof {P}').split() or ['gone'])[0]; ok('a crashing pa
 if pid0!=pid1: ui=start(); ui.js("document.querySelector('#wl')?.remove();touring=false;syncNative();1")
 else:
     ui=find(ports,'tauri.localhost',30); ok('Hush’s own screens keep running through it',ui.js('window.__alive')==1); tt=titles(); ok('the tab says what happened',any('stopped working' in str(a) for a,_ in tt),tt)
-    c2=visit('https://example.com/?again','example.com/?again'); ok('and pages open again',c2.js('location.search')=='?again')
+    c2=visit('https://example.com/?again','example.com/?again'); time.sleep(3); c2=find(ports,'example.com/?again',40,"document.title==='Example Domain'"); ok('and pages open again',c2.js('location.search')=='?again')
 # Hush's own downloader
 def grab(u,wait=90):
     ui.js(f"native('downloadUrl',{{url:{json.dumps(u)},ua:'Mozilla/5.0'}}).then(()=>1)",_t=30); time.sleep(1)
