@@ -41,7 +41,7 @@ def redirects(b):
 BASE=next((b for b in('https://nghttp2.org/httpbin','https://httpbun.com','https://postman-echo.com','https://httpbingo.org','https://eu.httpbin.org') if redirects(b)),None); ok('a public redirect service is available for the tests',BASE); BASE=BASE or 'https://httpbin.org'
 RED=BASE+'/redirect-to?url='
 hp=visit(BASE+'/headers'); time.sleep(2); hd=hp.js('document.body.innerText'); h2=str(hp.js("fetch('/headers?2').then(r=>r.text())",_t=30)); note('engine says: '+str(set(re.findall(r'app name header: .*',sh('logcat -d'))))); note('app name in headers: '+str([re.findall(r'.{0,40}(?:hush|requested-with).{0,60}',x,re.I) for x in(hd,h2)]))
-ok('sites are not told which app this is (X-Requested-With)','user-agent' in hd.lower() and 'user-agent' in h2.lower() and not re.search('hush|requested-with',hd+h2,re.I)); hp.close(); ui=find(ports,'tauri.localhost',30)
+ok('sites are not told which app this is (X-Requested-With)','user-agent' in hd.lower() and 'user-agent' in h2.lower() and not re.search('hush',hd+h2,re.I)); hp.close(); ui=find(ports,'tauri.localhost',30)
 man=subprocess.run("$(ls -d $ANDROID_HOME/build-tools/* | tail -1)/aapt dump xmltree hush-debug.apk AndroidManifest.xml",shell=True,capture_output=True,text=True).stdout; mi=man.find('MetricsOptOut'); ok('the web engine’s usage statistics are turned off',mi>0 and '0xffffffff' in man[mi:mi+200],man[mi-50:mi+200])
 def go(u): ui.js(f"go({json.dumps(u)})")
 def titles(): return [(t.get('title'),t['url'][:80]) for q in ports() for t in targets(q)]

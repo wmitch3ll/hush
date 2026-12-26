@@ -23,7 +23,7 @@ if 'android.permission.INTERNET' not in s:
     s=re.sub(r'(<manifest[^>]*>)',r'\1\n    <uses-permission android:name="android.permission.INTERNET" />',s,count=1)
 # Never let Android copy app data (Murmur keys, chats) into Google cloud backups or device-to-device transfers.
 s=re.sub(r'\s+android:(allowBackup|fullBackupContent|dataExtractionRules)="[^"]*"','',s)
-s=s.replace('<application','<application android:allowBackup="false" android:fullBackupContent="false"',1)
+s=s.replace('<application','<application android:name="app.hush.browser.HushApp" android:allowBackup="false" android:fullBackupContent="false"',1)
 open(p,'w').write(s); print("manifest ok")
 PY
 # Picture-in-picture on Android 8-11: the activity tells the plugin when the user leaves (Android 12+ does it by itself).
