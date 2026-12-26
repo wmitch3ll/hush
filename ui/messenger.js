@@ -94,9 +94,16 @@ window.HushMsg = function (A) {
   // Safety code: the same 20 digits on both phones if (and only if) you're talking to the right person.
   async function safetyCode(pk) { const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode([me, pk].sort().join(':'))));
     let out = ''; for (let i = 0; i < 20; i++) out += d[i] % 10; return out.match(/.{5}/g).join(' '); }
-  // A stranger using the same name as someone you verified gets a warning.
-  const impostor = pk => { const n = (contacts()[pk]?.name || '').trim().toLowerCase(); if (!n || verified(pk)) return null;
-    const c = contacts(); return Object.keys(c).find(k => k !== pk && c[k].verified && (c[k].name || '').trim().toLowerCase() === n) || null; };
+  /** Names without what can't be seen (zero-width, right-to-left tricks, line breaks). */
+  const tidy = (s, n = 40) => String(s ?? '').normalize('NFKC').replace(/[\p{C}\u2028\u2029\u115F\u1160\u3164\uFFA0]/gu, '').replace(/\s+/g, ' ').trim().slice(0, n);
+  /** What a name looks like: "Wіllіam" with Cyrillic і, "WILLIAM" and "Wi11iam" all come out the same. */
+  const LOOK = Object.fromEntries('аaеeоoрpсcуyхxіiјjѕsԁdһhӏiԛqԝwɡgвbнhкkмmтtαaεeιiοoρpτtυuνvκkηnωwıiłløođdɩiɑa'.match(/../gu).map(x => [...x]));
+  const looks = s => tidy(s, 80).toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]/gu, '').replace(/./gu, c => LOOK[c] || c).replace(/[1l|]/g, 'i').replace(/0/g, 'o').replace(/5/g, 's').replace(/rn/g, 'm').replace(/vv/g, 'w');
+  // Someone using the same name (or one that looks the same) as a person you already know, or as you, gets a warning.
+  const impostor = pk => { const c = contacts(), x = c[pk], n = looks(x?.name || ''); if (n.length < 2 || verified(pk)) return null;
+    if (looks(profile().name || '') === n) return me;
+    // Of two people you accepted, the one you have known longer is the real one.
+    return Object.keys(c).find(k => k !== pk && looks(c[k].name || '') === n && !c[k].request && !c[k].auto && !c[k].blocked && (c[k].verified || x.request || x.auto || (c[k].added || 0) < (x.added || 0))) || null; };
   const colorOf = k => `hsl(${parseInt(k.replace(/,/g, '').slice(0, 6), 16) % 360} 55% 48%)`;
   const initials = n => (n.trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2) || '?').toUpperCase();
 
@@ -118,7 +125,7 @@ window.HushMsg = function (A) {
   function setStatus(s) { status = s; paintStatus(); }
   const syncLive = () => { try { A.live && A.live(!!sk && !prefs().nonotif && !prefs().nobg); } catch (e) {} };
   function start() { syncLive();
-    if (started || !sk) return; started = true; setStatus('connecting'); cloud.schedule();
+    if (started || !sk) return; started = true; loadLock(); setStatus('connecting'); cloud.schedule();
     if (!A.mobile && prefs().keepRunning) A.inv('keep_running', { on: true }).catch(() => {});
     A.listen('msg-ws', ({ payload: p }) => onWs(p));
     try { A.listen('tor-status', ({ payload: p }) => { const was = torSt.state; torSt = p || torSt; if (torSt.state === 'ready' && was !== 'ready') setTimeout(kick, 200); if (view.open && view.screen === 'conn') repaint(); }); } catch {}
@@ -240,6 +247,19 @@ window.HushMsg = function (A) {
 
   // ---------------------------------------------------------------- receive
   const seen = new Set(LS.get('seen', []));
+  /** Anyone can make any number of identities. People you haven't accepted get a small, fixed amount of room, so they can't fill the device or bury your chats. */
+  const MAX_REQ = 100, MAX_REQ_MSG = 10;
+  const openTo = pk => { const c = contacts()[pk]; return !!c && !c.request && !c.auto; };
+  /** Chats only strangers have written in. */
+  const requests = () => { const all = chats(); return Object.keys(all).filter(k => k !== 'self' && !members(k).some(openTo) && !all[k].some(m => m.from === 'me')); };
+  function roomFor(key, r) {
+    if (r.kind === K_READ || r.kind === K_TYPING || r.kind === K_PCARD || r.kind === K_CALL || r.kind === K_TOG || r.kind === 7) return true;   // these store nothing for strangers, or belong to a message that is there
+    if (r.content.length > 4500 || r.tags.some(t => t[0] === 'hush-file')) return false;   // no long texts, and no files pushed in pieces
+    const all = chats(), list = all[key];
+    if (list) return list.some(m => m.from === 'me' || openTo(m.from)) || list.length < MAX_REQ_MSG;
+    if (groups()[key]?.mine) return true;
+    return requests().length < MAX_REQ && Object.values(contacts()).filter(x => x.request || x.auto).length < MAX_REQ * 2;
+  }
   const typing = {};   // chatKey -> {pk: until}
   function receive(wrap) {
     if (!wrap || wrap.kind !== 1059 || seen.has(wrap.id)) return;
@@ -257,25 +277,27 @@ window.HushMsg = function (A) {
     const key = keyOf([r.pubkey, ...ps]) || (r.pubkey === me ? 'self' : ''); if (!key) return;
     if (r.pubkey !== me && contacts()[r.pubkey]?.blocked) return;   // blocked people can't come back through a group either
     if (members(key).some(pk => contacts()[pk]?.blocked) && !isGroup(key)) return;
-    const accepted = r.pubkey === me || (contacts()[r.pubkey] && !contacts()[r.pubkey].request && !contacts()[r.pubkey].auto);
+    let accepted = r.pubkey === me || (contacts()[r.pubkey] && !contacts()[r.pubkey].request && !contacts()[r.pubkey].auto);
     if ((r.kind === 14 || r.kind === 15) && r.tags.some(t => t[0] === 'hush-pq')) { const pt = pqOpen(r.content); r = { ...r, content: pt == null ? 'This message used post-quantum encryption that this device can’t open (restore your backup or link this device again).' : pt, pqOk: pt != null }; }
     const mine = r.pubkey === me, tag = n => (r.tags.find(t => t[0] === n) || []);
     const subject = tag('subject')[1];
-    if (isGroup(key) && subject) { const g = groups(); if (g[key]?.name !== subject.slice(0, 60)) { g[key] = { ...(g[key] || {}), name: subject.slice(0, 60) }; LS.set('groups', g); } }
-    const nm = tag('hush-name')[1];
+    if (isGroup(key) && subject && (accepted || groups()[key] || roomFor(key, r))) { const g = groups(); if (g[key]?.name !== tidy(subject, 60)) { g[key] = { ...(g[key] || {}), name: tidy(subject, 60) }; LS.set('groups', g); } }
+    const nm = tag('hush-name')[1] == null ? null : tidy(tag('hush-name')[1]) || 'Hush user';
     // One-time invites: a valid, unused invite makes them a contact straight away (no request); then it's spent.
     const inv = tag('hush-invite')[1];
-    if (inv && !mine && !isGroup(key)) { const iv = LS.get('invites', {}); if (iv[inv] && !iv[inv].used) { iv[inv].used = r.pubkey; LS.set('invites', iv); const c0 = contacts(); if (!c0[r.pubkey] || c0[r.pubkey].request) { c0[r.pubkey] = { ...(c0[r.pubkey] || {}), added: Date.now(), name: (tag('hush-name')[1] || 'New contact').slice(0, 40) }; delete c0[r.pubkey].request; LS.set('contacts', c0); A.toast('' + c0[r.pubkey].name + ' joined with your invite'); } } }
+    if (inv && !mine && !isGroup(key)) { const iv = LS.get('invites', {}); if (iv[inv] && !iv[inv].used) { iv[inv].used = r.pubkey; LS.set('invites', iv); const c0 = contacts(); if (!c0[r.pubkey] || c0[r.pubkey].request) { c0[r.pubkey] = { ...(c0[r.pubkey] || {}), added: Date.now(), name: nm || 'New contact' }; delete c0[r.pubkey].request; LS.set('contacts', c0); A.toast('' + c0[r.pubkey].name + ' joined with your invite'); } } }
     if (!mine && contacts()[r.pubkey]?.invite && !contacts()[r.pubkey]?.inviteAck) { const c1 = contacts(); c1[r.pubkey].inviteAck = true; LS.set('contacts', c1); }
     // Invite-only: strangers without a valid invite are dropped silently (no request, nothing stored).
     if (!mine && prefs().inviteOnly && !contacts()[r.pubkey] && !(isGroup(key) && (groups()[key] || chats()[key]))) return;
+    accepted = accepted || !!(contacts()[r.pubkey] && !contacts()[r.pubkey].request && !contacts()[r.pubkey].auto);
+    if (!accepted && !roomFor(key, r)) return;
     if (nm && !mine) { const c = contacts(); if (!c[r.pubkey]?.named && c[r.pubkey]?.name !== nm.slice(0, 40)) { c[r.pubkey] = { ...(c[r.pubkey] || {}), name: nm.slice(0, 40), added: c[r.pubkey]?.added || Date.now(), ...(c[r.pubkey] ? {} : isGroup(key) ? { auto: true } : { request: true }) }; LS.set('contacts', c); } }
-    if (r.kind === K_PCARD) { if (mine || !accepted) return; const c = contacts();
+    if (r.kind === K_PCARD) { if (mine || !accepted) return; const c = contacts(); if (r.created_at < (c[r.pubkey].cardAt || 0)) return;   // an old card sent again must not undo a newer one (or its keys)
       try { const j = JSON.parse(r.content); const okm = m => m && /^[0-9a-f]{64}$/.test(m.x || '') && /^https:\/\//.test(m.url || '') ? m : null;
-        c[r.pubkey] = { ...c[r.pubkey], pq: /^[0-9a-f]{2368}$/.test(j.pq || '') ? j.pq : (c[r.pubkey].pq || null), status: String(j.status || '').slice(0, 80), aura: /^#[0-9a-f]{6}$/i.test(j.aura || '') ? j.aura : '', avatar: okm(j.avatar), banner: okm(j.banner), cardAt: r.created_at,
-          ...(c[r.pubkey].named || !j.name ? {} : { name: String(j.name).slice(0, 40) }) }; LS.set('contacts', c); if (view.open) repaint(); } catch {} return; }
+        c[r.pubkey] = { ...c[r.pubkey], pq: /^[0-9a-f]{2368}$/.test(j.pq || '') ? j.pq : (c[r.pubkey].pq || null), status: tidy(j.status, 80), aura: /^#[0-9a-f]{6}$/i.test(j.aura || '') ? j.aura : '', avatar: okm(j.avatar), banner: okm(j.banner), cardAt: r.created_at,
+          ...(c[r.pubkey].named || !j.name ? {} : { name: tidy(j.name) || 'Hush user' }) }; LS.set('contacts', c); if (view.open) repaint(); } catch {} return; }
     if (r.kind === K_CALL) { if (mine || now() - r.created_at > 180 || isGroup(key)) return; try { const j = JSON.parse(r.content); if (typeof j.t === 'string' && j.t[0] === 'g') gcall.remote(r.pubkey, j); else call.remote(key, j); } catch {} return; }
-    if (r.kind === K_TOG) { if (mine || now() - r.created_at > 120) return; try { together.remote(key, r.pubkey, JSON.parse(r.content)); } catch {} return; }
+    if (r.kind === K_TOG) { if (mine || !accepted || now() - r.created_at > 120) return; try { together.remote(key, r.pubkey, JSON.parse(r.content)); } catch {} return; }
     if (r.kind === K_TYPING) { if (!mine && now() - r.created_at < 20) { (typing[key] = typing[key] || {})[r.pubkey] = Date.now() + 7000; if (view.open && view.chat === key) paintTyping(); setTimeout(() => view.open && view.chat === key && paintTyping(), 7100); } return; }
     const all = chats(), list = all[key] || (all[key] = []);
     if (r.kind === K_READ) { if (mine) return; const upto = r.content; const i = list.findIndex(m => m.id === upto); if (i < 0) return;
@@ -323,7 +345,7 @@ window.HushMsg = function (A) {
       const c = contacts(); if (!isGroup(key) && !c[key]) { c[key] = { name: nameOf(key), added: Date.now(), request: true }; LS.set('contacts', c); }
       if (view.open && view.chat === key && document.visibilityState !== 'hidden') sendRead(key);
       else { const un = LS.get('unread', {}); un[key] = (un[key] || 0) + 1; LS.set('unread', un);
-        const pn = prefs(), who = isGroup(key) ? chatName(key) + ' · ' + first(r.pubkey) : nameOf(r.pubkey), body = pn.nopreview ? 'New message' : preview.slice(0, 140);
+        const pn = prefs(), who = isGroup(key) ? chatName(key) + ' · ' + first(r.pubkey) : nameOf(r.pubkey), body = pn.nopreview || lockCfg !== null ? 'New message' : preview.slice(0, 140);
         if (!pn.nonotif) {
           if (A.banner) A.banner({ key, name: who, text: body, ini: initials(isGroup(key) ? chatName(key) : nameOf(r.pubkey)), color: contacts()[r.pubkey]?.aura || '#4F46E5', unread: unreadTotal() });
           else A.toast('' + who + ': ' + body.slice(0, 60));
@@ -393,7 +415,11 @@ window.HushMsg = function (A) {
   const badge = () => A.badge(unreadTotal());
 
   // ---------------------------------------------------------------- send
-  const wrapFor = (rumor, pk) => N.nip59.createWrap(N.nip59.createSeal(rumor, sk, pk), pk);
+  // Sealed messages carry an end date (NIP-40), so relays delete them after 30 days instead of keeping them for ever. It is the same for every message
+  // and counted from the already blurred date, so it says nothing about what is inside or when it was sent.
+  const KEEP_DAYS = 30;
+  const wrapFor = (rumor, pk) => { const k = N.generateSecretKey(), at = now() - Math.floor(crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32 * 2 * 86400);
+    return N.finalizeEvent({ kind: 1059, created_at: at, tags: [['p', pk], ['expiration', String(at + KEEP_DAYS * 86400)]], content: n44().encrypt(JSON.stringify(N.nip59.createSeal(rumor, sk, pk)), n44().utils.getConversationKey(k, pk)) }, k); };
   function publish(key, kind, content, extra = [], opt = {}) {
     const to = members(key), tags = [...to.map(p => ['p', p]), ...extra];
     if ((kind === 14 || kind === 15) && pqOn(key)) { content = pqSeal(key, content); tags.push(['hush-pq', '1']); }
@@ -442,7 +468,10 @@ window.HushMsg = function (A) {
       if (o.a === 'play' || o.a === 'pause') A.media(o.a);
       else if (o.a === 'skip' && isFinite(o.v)) A.media('skip', Math.max(-600, Math.min(600, +o.v)));
       else if (o.a === 'start') { A.media('pause'); A.media('seek', 0); setTimeout(() => A.media('play'), Math.max(0, Math.min(6000, (+o.at || 0) * 1000 - Date.now()))); }
-      else if (o.a === 'go' && /^https?:\/\//.test(o.url || '')) { s.url = String(o.url).slice(0, 2000); A.open(s.url); } }
+      else if (o.a === 'go' && webOnly(o.url)) { s.url = String(o.url).slice(0, 2000); A.open(s.url); } }
+    /** Others may take you to public websites, never to addresses inside your home network. */
+    const webOnly = u => { try { const x = new URL(String(u)), h = x.hostname; return x.protocol === 'https:' && !x.port && !x.username && h.includes('.') && !/^[\d.]+$|^\[|(^|\.)(local|localhost|internal|lan|home|arpa|intranet|test)$/i.test(h); } catch { return false; } };
+    const siteOf = u => { try { return new URL(u).hostname.split('.').slice(-2).join('.'); } catch { return ''; } };
     function send(o) { if (s) publish(s.key, K_TOG, JSON.stringify(o), [], { noSelf: true, spread: 2 }); }
     // Driving: your page changes and scrolling are sent to the others (a small message about once a second while you scroll). Nothing else is shared.
     function startPoll() { clearInterval(poll); lastScroll = -1; poll = setInterval(async () => { if (!s || !s.drive || !A.scrollGet) return clearInterval(poll); try { const f = await A.scrollGet(); if (isFinite(f) && Math.abs(f - lastScroll) > 0.01) { lastScroll = f; send({ a: 'scroll', v: Math.round(f * 1000) / 1000 }); } } catch {} }, 1200); }
@@ -466,7 +495,9 @@ window.HushMsg = function (A) {
         if (o.a === 'park') { if (s.driver === pk) { s.driver = null; bar(); } return; }
         if (o.a === 'scroll') { if (s.follow !== false && !s.drive && A.scroll && isFinite(o.v)) A.scroll(Math.max(0, Math.min(1, +o.v))); return; }
         if (!['play', 'pause', 'skip', 'start', 'go'].includes(o.a)) return;
-        if (o.a === 'go' && s.follow === false && s.driver === pk) { A.toast('' + first(pk) + ' went to a new page — tap “Follow the driver” to join'); return; }
+        if (o.a === 'go' && !webOnly(o.url)) return;
+        if (o.a === 'go' && s.driver !== pk && siteOf(o.url) !== siteOf(s.url) && !confirm(first(pk) + ' wants to take you to ' + new URL(o.url).hostname + '. Go there?')) return;
+        if (o.a === 'go' && s.follow === false) { A.toast('' + first(pk) + ' went to a new page — tap “Follow the driver” to join'); return; }
         apply(o); A.toast('' + first(pk) + ' ' + (o.a === 'skip' ? 'skipped ' + (o.v > 0 ? '+' : '') + o.v + ' s' : label[o.a])); },
       active: () => !!s };
   })();
@@ -650,12 +681,12 @@ window.HushMsg = function (A) {
   // Read receipts and typing: small encrypted signals, only to the people in the chat (not to my other devices).
   const lastRead = LS.get('readSent', {});
   function sendRead(key) {
-    if (!prefs().receipts) return; const list = chats()[key] || [], last = [...list].reverse().find(m => m.from !== 'me');
+    if (!prefs().receipts || (!isGroup(key) && key !== 'self' && (!contacts()[key] || contacts()[key].request))) return; const list = chats()[key] || [], last = [...list].reverse().find(m => m.from !== 'me');
     if (!last || lastRead[key] === last.id) return; lastRead[key] = last.id; LS.set('readSent', lastRead);
     publish(key, K_READ, last.id, [], { noSelf: true, spread: 2 });
   }
   let lastTypingSent = 0;
-  function sendTyping(key) { if (key === 'self' || !prefs().typing || Date.now() - lastTypingSent < 5000) return; lastTypingSent = Date.now(); publish(key, K_TYPING, '', [], { noSelf: true, spread: 2 }); }
+  function sendTyping(key) { if (key === 'self' || contacts()[key]?.request || !prefs().typing || Date.now() - lastTypingSent < 5000) return; lastTypingSent = Date.now(); publish(key, K_TYPING, '', [], { noSelf: true, spread: 2 }); }
   function mark(key, id, st) { const all = chats(), m = (all[key] || []).find(x => x.id === id); if (m && m.status !== 'sent') { m.status = st; LS.set('chats', all); if (view.open) repaint(); } }
   function resend(key, m) { const all = chats(); all[key] = (all[key] || []).filter(x => x.id !== m.id); LS.set('chats', all); if (m.file) { getFile(m.file.id).then(b => b && sendFile(key, new File([b], m.file.name, { type: m.file.mime }))); } else sendText(key, m.text, m.reply); }
 
@@ -881,6 +912,7 @@ window.HushMsg = function (A) {
     view.el.innerHTML = `<div class="hm hm-mur" style="position:relative">${head('Murmur', '<div class=hm-st></div>', '',
       `<button class=hm-ib data-go=me title="Your Hush ID" aria-label="Your Hush ID">${I.qr}</button>${closeB()}`)}
       <div class=hm-body><input class=hm-search placeholder="Search chats" value="${esc(view.q)}"><div class=hm-folders style="display:flex;gap:6px;padding:0 12px 8px;overflow-x:auto">${[['all', 'All'], ['unread', 'Unread'], ...(Object.keys(chats()).some(isReport) ? [['reports', 'Reports']] : []), ['groups', 'Groups'], ['favs', '★ Favorites']].map(([k, l]) => `<button data-folder=${k} class="hm-chip ${(view.folder || 'all') === k ? 'on' : ''}" style="padding:5px 12px;border-radius:99px;border:1px solid var(--line);font:600 12.5px system-ui;${(view.folder || 'all') === k ? 'background:var(--ink);color:var(--bg)' : ''}">${l}</button>`).join('')}<button data-bcast class=hm-chip style="padding:5px 12px;border-radius:99px;border:1px solid var(--line);font:600 12.5px system-ui">Broadcast</button>${window.HUSH_GAMES ? '<button data-games class=hm-chip style="padding:5px 12px;border-radius:99px;border:1px solid var(--line);font:600 12.5px system-ui">Games</button>' : ''}</div>
+      ${!view.q && requests().length >= 20 ? `<div class=hm-req><b>${requests().length} people you don’t know have written to you.</b> ${requests().length >= MAX_REQ ? 'There is no room for more, so new ones are turned away. ' : ''}Delete them all if this is spam.<div style="display:flex;gap:8px;margin-top:8px"><button class=hm-btn id=hm-rqx>Delete all</button><button class="hm-btn ghost" data-go=me>Settings</button></div></div>` : ''}
       ${!view.q && keys.every(x => x.k === 'self') ? `<div class=hm-welcome style="margin:6px 14px 10px;padding:18px;border-radius:18px;background:color-mix(in srgb,var(--mur) 10%,var(--card));border:1px solid color-mix(in srgb,var(--mur) 25%,transparent)">
         <b style="display:block;font-size:17px;margin-bottom:4px">Add your first friend</b><span style="color:var(--mute);font-size:14px;line-height:1.45">Meet up and scan each other’s code (that also verifies them), or send a one-time invite link.</span>
         <div class=hm-cta style="justify-content:flex-start"><button class=hm-btn data-go=me>Show my code</button><button class="hm-btn ghost" data-go=add>Add a friend</button></div></div>` : ''}
@@ -888,6 +920,8 @@ window.HushMsg = function (A) {
         <em>${last ? short(last.at) : ''}${un[k] ? `<br><span class=u>${un[k]}</span>` : ''}</em></button>`).join('') ||
         (status !== 'on' && !okRelays() ? '<div class=sk-row><div class="sk c"></div><div style="flex:1"><div class="sk l"></div><div class="sk l2"></div></div></div>'.repeat(3) : '') + `<div class=hm-empty><svg class=empty-art viewBox="0 0 24 24" fill=none stroke=currentColor stroke-width=1.2><path d="M4 5h16v11H9l-5 4z"/><path d="M8 10h8M8 13h5"/></svg><b>No chats yet</b>Tap <b>+</b> to add someone with their Hush ID, or show them yours with the QR button.</div>`}</div>
       <button class=hm-fab data-go=add aria-label="New chat">${I.plus}</button></div>`;
+    { const x = view.el.querySelector('#hm-rqx'); if (x) x.onclick = () => { if (!confirm('Delete every chat from people you haven’t accepted?')) return; const rq = requests(), all = chats(), c = contacts(), un = LS.get('unread', {});
+      for (const k of rq) { delete all[k]; delete un[k]; } for (const k of Object.keys(c)) if (c[k].request && !all[k]) delete c[k]; LS.set('chats', all); LS.set('contacts', c); LS.set('unread', un); badge(); repaint(); }; }
     wireCommon();
     const s = view.el.querySelector('.hm-search'); s.oninput = () => { view.q = s.value; const p = s.selectionStart; repaint(); const n = view.el.querySelector('.hm-search'); n.focus(); n.setSelectionRange(p, p); };
     view.el.querySelectorAll('[data-folder]').forEach(b => b.onclick = () => { view.folder = b.dataset.folder; repaint(); });
@@ -963,7 +997,7 @@ window.HushMsg = function (A) {
     view.el.innerHTML = `<div class="hm hm-mur" style="${th.css}">${head(esc(chatName(key)) + badgeV(key), key !== 'self' && !isGroup(key) && contacts()[key]?.status ? `<small style="display:block;color:var(--mute);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(contacts()[key].status)}</small><div class=hm-st></div>` : '<div class=hm-st></div>', `<button class=hm-ib data-go=list aria-label=Back>${I.back}</button>${avatar(key, 36)}`,
       `${key !== 'self' && !isGroup(key) ? `<button class=hm-ib id=hm-call aria-label="Voice call" title="Voice call">${I.phone}</button><button class=hm-ib id=hm-vcall aria-label="Video call" title="Video call">${I.vid}</button>` : ''}${isGroup(key) && members(key).length <= 3 ? `<button class=hm-ib id=hm-gcall aria-label="Group voice call" title="Group voice call">${I.phone}</button><button class=hm-ib id=hm-gvcall aria-label="Group video call" title="Group video call">${I.vid}</button>` : ''}<button class=hm-ib id=hm-cm aria-label="Chat options">⋯</button>`)}
       ${pinned ? `<div class=hm-pinbar data-jump="${pinned.id}"><span>${esc(preview(pinned).slice(0, 90))}</span></div>` : ''}${cs.ttl ? `<div class=hm-pinbar style="cursor:default">Disappearing messages: ${ttlLabel(cs.ttl)}</div>` : ''}
-      <div class=hm-body id=hm-scroll>${!isGroup(key) && impostor(key) ? `<div class=hm-req style="border-color:#ef4444"><b style="color:#ef4444">This is not your verified ${esc(nameOf(impostor(key)))}.</b> It’s a different Hush ID using the same name. Don’t share anything sensitive unless you’ve checked with them another way.</div>` : ''}${c.request ? `<div class=hm-req><b>${esc(nameOf(key))}</b> isn’t in your contacts yet. Only reply if you know them.<div style="margin-top:8px;display:flex;gap:8px"><button class="hm-btn" id=hm-acc>Accept</button><button class="hm-btn ghost" id=hm-blk>Block</button></div></div>` : ''}
+      <div class=hm-body id=hm-scroll>${!isGroup(key) && impostor(key) ? `<div class=hm-req style="border-color:#ef4444"><b style="color:#ef4444">${impostor(key) === me ? 'This is not you.' : `This is not the ${esc(nameOf(impostor(key)))} you already know.`}</b> It’s a different Hush ID using the same name, or one that looks like it. Don’t share anything sensitive unless you’ve checked with them another way.</div>` : ''}${c.request ? `<div class=hm-req><b>${esc(nameOf(key))}</b> isn’t in your contacts yet. Only reply if you know them.<div style="margin-top:8px;display:flex;gap:8px"><button class="hm-btn" id=hm-acc>Accept</button><button class="hm-btn ghost" id=hm-blk>Block</button></div></div>` : ''}
       <div class=hm-msgs>${html || `<div class=hm-empty style="padding:30px"><b>Start the conversation</b>Messages, photos and files are end-to-end encrypted and sent through Tor.</div>`}</div></div>
       ${view.reply ? `<div class=hm-rep>↩ <span>${esc(preview(list.find(x => x.id === view.reply) || { text: '' }))}</span><button class=hm-ib id=hm-rx aria-label="Cancel reply">${I.x}</button></div>` : ''}
       <div class=hm-c><button class=hm-ib id=hm-plus title="More: poll, view-once photo" aria-label="More">${I.plus}</button><button class=hm-ib id=hm-att title="Photo or file" aria-label="Send a photo or file">${I.clip}</button>${A.page && A.page() ? `<button class=hm-ib id=hm-share title="Share the page you’re on" aria-label="Share page">${I.link}</button>` : ''}
@@ -1280,9 +1314,10 @@ window.HushMsg = function (A) {
   async function loadLock() { if (lockCfg !== undefined) return lockCfg; try { const v = await A.secret.get('murmur-lock'); lockCfg = v ? JSON.parse(v) : null; } catch { lockCfg = null; } return lockCfg; }
   async function pinHash(pin, salt) { const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
     return hex(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unhex(salt), iterations: 210000 }, k, 256))); }
-  let fails = 0, waitUntil = 0;
+  let fails = LS.get('pinFails', 0), waitUntil = LS.get('pinWait', 0);   // kept, so restarting Hush doesn't give new tries
+  if (waitUntil > Date.now() + 16 * 60e3) waitUntil = Date.now() + 16 * 60e3;
   async function checkPin(pin) { if (Date.now() < waitUntil) { A.toast('Too many tries — wait a moment'); return false; }
-    const ok = (await pinHash(pin, lockCfg.salt)) === lockCfg.hash; if (ok) fails = 0; else { fails++; if (fails >= 5) waitUntil = Date.now() + 30000 * 2 ** Math.min(fails - 5, 5); } return ok; }
+    const ok = (await pinHash(pin, lockCfg.salt)) === lockCfg.hash; if (ok) fails = 0; else { fails++; if (fails >= 5) waitUntil = Date.now() + 30000 * 2 ** Math.min(fails - 5, 5); } LS.set('pinFails', fails); LS.set('pinWait', ok ? 0 : waitUntil); return ok; }
   function pinPad(title, opt = {}) { return new Promise(res => { const v = document.createElement('div'); v.className = 'hm-view hm-lock'; let pin = '';
     v.innerHTML = `<div class=hm-pin><div style="font-size:30px"></div><h3>${esc(title)}</h3><div class=dots></div><div class=pad>${[1, 2, 3, 4, 5, 6, 7, 8, 9, '', 0, '⌫'].map(k => `<button data-k="${k}" ${k === '' ? 'disabled' : ''}>${k}</button>`).join('')}</div>
       <div style="display:flex;gap:8px;justify-content:center">${opt.bio ? '<button class=hm-btn data-x=bio>Use fingerprint</button>' : ''}<button class="hm-btn ghost" data-x=ok>OK</button><button class="hm-btn ghost" data-x=no>Cancel</button></div></div>`;

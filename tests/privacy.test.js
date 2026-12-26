@@ -10,6 +10,8 @@ for (const f of files) { let s = fs.readFileSync(f, 'utf8'); if (f.endsWith('ext
   if (f.endsWith('.rs')) { s = s.replace(/#\[cfg\(test\)\][\s\S]*?\n\}\n/g, ''); }
   for (const m of s.matchAll(/(?:(?:https?|wss?):\/\/|['\"`]stun:)([a-z0-9][a-z0-9.-]*[a-z0-9])/gi)) { const h = m[1].toLowerCase(); if (seen.has(h) || !h.includes('.') && !OK.test(h)) continue; seen.add(h);
     if (!OK.test(h) && !policy.includes(h)) { bad++; console.log('FAIL not in the privacy policy: ' + h + ' (' + f + ')'); } } }
+// Echo's list of public servers is written without https://, so check it by itself.
+for (const h of fs.readFileSync('src-tauri/src/msgnet.rs', 'utf8').match(/PUBLIC_FEED_HOSTS: [^=]*= &\[(.*?)\];/s)[1].match(/[a-z0-9.-]+\.[a-z]+/g)) if (!policy.includes(h)) { bad++; console.log('FAIL not in the privacy policy: ' + h); }
 // The patched web-view library is really the one in use, and still has the line that keeps crash dumps from Microsoft.
 const lock = fs.readFileSync('src-tauri/Cargo.lock', 'utf8').match(/name = "wry"\nversion = "[^"]+"\n(source)?/), wv = fs.readFileSync('src-tauri/vendor/wry/src/webview2/mod.rs', 'utf8');
 if (!lock || lock[1] || !/^\s*options\.set_is_custom_crash_reporting_enabled\(true\);/m.test(wv)) { bad++; console.log('FAIL the patched wry is not in use'); }

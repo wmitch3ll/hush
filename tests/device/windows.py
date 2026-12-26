@@ -76,6 +76,7 @@ ui.js("openDock('murmur');1"); will(True,'Murmur is hidden from screenshots and 
 ui.js("openTab('https://example.com/')"); pg=find(ports,'https://example.com',60); time.sleep(2); a=attack(pg,'normal tab'); note('bridge objects in a page: '+str(a['has']))
 note('engine '+pg.js('navigator.userAgent'))
 pg.js("location.reload();1"); time.sleep(4); pg=find(ports,'https://example.com',60); ok('extensions work in a normal tab',pg.js(EXT)=='1',pg.js(EXT))
+ui.js("openTab('https://example.com/?visited-once').then(i=>{window.__vo=i;return 1})"); find(ports,'visited-once',40); time.sleep(2); ui.js("closeTab(window.__vo||cur,true).then(()=>1)")   # a page that is gone before the restart
 # private tab
 tag='PRIV'+uuid.uuid4().hex[:8]; ui.js(f"openTab('https://example.org/?{tag}',{{priv:true}})"); pv=find(ports,tag,60); will(True,'a private tab is hidden from screenshots and Recall'); time.sleep(2); attack(pv,'private tab'); pv.js('location.reload();1'); time.sleep(4); pv=find(ports,tag,60); ok('extensions stay out of private tabs',pv.js(EXT)=='',pv.js(EXT))
 pv.js(f"localStorage.setItem('x','{tag}s');document.cookie='c={tag}c;max-age=99999';1"); time.sleep(2)
@@ -126,7 +127,7 @@ ui.js("(async()=>{for(const t of [...tabs])if(t.priv)await closeTab(t.id,true)})
 h=disk(tag); ok('nothing from the private tab is on disk',not h,h); h=[x for x in disk('check.torproject.org') if 'tor-profile' not in x[0]]; ok('nothing from the Tor tab is on disk outside its profile',not h,h); h=disk('check.torproject.org'); note('Tor site named on disk: '+str(h[:5]))
 # restart
 ui=start(); r=ui.js("(async()=>{const s=await inv('get_state');return JSON.stringify([localStorage.getItem('hush.notes'),s.bookmarks.map(b=>b.title),(await inv('history_list',{})).length,s.locked])})()"); r=json.loads(r); ok('everything opens again after a restart',r[0]=='SECRETnote' and 'SECRETmark' in r[1] and r[2]>0 and not r[3],r)
-time.sleep(4); h=[x for x in disk('https://example.com/') if 'History' in x[0]]; ok('the engine’s own history was wiped at start',not h,h)
+time.sleep(4); h=[x for x in disk('visited-once') if 'History' in x[0]]; ok('the engine’s own history was wiped at start',not h,h)
 # clearing browsing data keeps Hush's own data
 try: ui.js("inv('clear_data')",_t=40); time.sleep(3)
 except Exception as e: note('clear_data: '+str(e)[:200])

@@ -75,6 +75,7 @@ try:
     pg = page(); pg.add_script_tag(url=B + 'ui/pdf.js')
     pg.evaluate("""async b64=>{const u=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));window.V=await HXPDF.open(document.getElementById('r'),{data:u.buffer,name:'report.pdf',close(){window.__closed=1},summarize:t=>window.__sum=t,toast:()=>0})}""", base64.b64encode(pdf).decode())
     pg.wait_for_selector('.pv-p canvas', timeout=20000)
+    pg.wait_for_timeout(1200); ok(pg.evaluate("()=>{const c=document.querySelector('.pv-p canvas');if(!c)return false;const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;for(let i=0;i<d.length;i+=4)if(d[i]<128)return true;return false}"), 'pdf: the page is really drawn')
     ok(pg.evaluate("document.querySelectorAll('.pv-p').length") == 5, 'pdf: all pages laid out')
     pg.click('[data-a=find]'); pg.fill('.pv-find input', 'revenue'); pg.press('.pv-find input', 'Enter'); pg.wait_for_timeout(800); ok('/ 4' in pg.inner_text('#fc'), 'pdf: search finds every match')
     pg.click('[data-a=sum]'); pg.wait_for_timeout(600); ok('Revenue grew' in (pg.evaluate('window.__sum') or ''), 'pdf: text handed to the summarizer')

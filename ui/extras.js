@@ -909,7 +909,7 @@ window.HushX = function (A) {
     ['Sites you visit', 'Directly, or through Tor in Tor tabs and Tor mode. They see your internet address unless Tor is on.'],
     ['Your search engine', 'Only what you search for. Nothing is sent while you type.'],
     ['Murmur and Echo', 'Relays (relay.damus.io, nos.lol, relay.primal.net, offchain.pub) and file hosts (blossom.band, blossom.primal.net, nostr.download), always through Tor. They hold sealed messages they can’t read, but they can see which Hush ID a message is for.'],
-    ['Public posts in Echo', 'Bluesky (public.api.bsky.app) and mastodon.social, through Tor. A clock check also uses mastodon.social.'],
+    ['Public posts in Echo', 'Bluesky (public.api.bsky.app) and public Mastodon servers (mastodon.social, mastodon.online, mstdn.social, mastodon.world, fosstodon.org, flipboard.social, newsie.social, mas.to, hachyderm.io, infosec.exchange, techhub.social, journa.host, press.coop), through Tor. A clock check also uses mastodon.social.'],
     ['Calls', 'Straight between the two devices, not through Tor. “Public helper server” also uses Google’s (stun.l.google.com).'],
     ['Site icons', 'Fetched from each site through Tor.'],
     ['GitHub', 'Once a day for the list of dangerous sites (not while Tor is on), and when you check for updates or download one. raw.githubusercontent.com, api.github.com, github.com.'],

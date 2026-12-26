@@ -297,20 +297,21 @@ window.__hushEvent=(name,d)=>{
       ["Copy link",()=>copy(u)],["Show QR code",()=>qrSheet(u)]])}
   else if(name==="icon"){/* the app's own guess can belong to the previous page: icons now come from the page itself ("favicon") */}
   else if(name==="openUrl"){handleIncoming()}
-  else if(name==="permission"){const what=(d.kinds||[]).map(k=>({camera:"camera",microphone:"microphone",location:"location"}[k]||k)).join(" & ");
-    actions(bare("https://"+d.host)+" wants to use your "+what,[["Allow",()=>native("permissionReply",{allow:true,remember:true})],
-      ["Allow this time",()=>native("permissionReply",{allow:true,remember:false})],["Block",()=>native("permissionReply",{allow:false,remember:true})]]);
-    $("#scrim").onclick=()=>{closeActions();native("permissionReply",{allow:false,remember:false});$("#scrim").onclick=closeActions}}
+  else if(name==="permission"){const ask=d.ask||0,t0=Date.now(),say=(allow,remember)=>{if(Date.now()-t0<500)allow=remember=false;/* a tap meant for the page underneath */permAsk=null;native("permissionReply",{allow,remember,ask})};const no=()=>say(false,false);const what=(d.kinds||[]).map(k=>({camera:"camera",microphone:"microphone",location:"location"}[k]||k)).join(" & ");
+    actions(bare("https://"+d.host)+" wants to use your "+what,[["Allow",()=>say(true,true)],
+      ["Allow this time",()=>say(true,false)],["Block",()=>say(false,true)]]);permAsk=no;
+    $("#scrim").onclick=closeActions}
   else if(name==="back"){if(document.querySelector(".act.on"))closeActions();else if(finding)findMode(false);else if(sheet)show(null);else if(typing)$("#url").blur();
     else if(T()&&T().native&&!splitSet.size)goHome();else if(inWs().length>1)closeTab(cur)}
 };
 
 // ---------- action sheet (long-press menus) ----------
-function actions(title,list){const a=$("#act");
+function actions(title,list){if(permAsk)permAsk();const a=$("#act");
   a.innerHTML=`<div class="grab"></div><p>${esc(title)}</p>`+list.map((x,i)=>`<button data-a="${i}">${esc(x[0])}</button>`).join("");
   a.querySelectorAll("[data-a]").forEach(b=>b.onclick=()=>{closeActions();list[b.dataset.a][1]()});
   a.classList.add("on");$("#scrim").classList.add("on");inv("switch_tab",{label:"none"}).catch(()=>{})}
-function closeActions(){$("#act").classList.remove("on");$("#scrim").classList.remove("on");syncNative()}
+let permAsk=null;   // an open "wants to use your camera" question: closing it any way but a button means no
+function closeActions(){if(permAsk){const f=permAsk;setTimeout(()=>{if(permAsk===f)f()},0)}$("#act").classList.remove("on");$("#scrim").classList.remove("on");syncNative()}
 $("#scrim").onclick=closeActions;gesture($("#act"),{down:closeActions});
 async function copy(t){try{await navigator.clipboard.writeText(t);toast("Copied")}catch(e){toast("Couldn’t copy")}}
 function qrSheet(u){const el=$("#site");el.innerHTML=head("Scan to open")+`<div class="qr">${hushQR.svg(u)}</div><p style="text-align:center;color:var(--mute);font-size:13px;word-break:break-all">${esc(u)}</p>`;wire(el);show("site")}

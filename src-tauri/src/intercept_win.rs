@@ -25,7 +25,9 @@ pub fn install(wv: &tauri::Webview, blocker: Arc<Blocker>, is_tor: bool) {
     let label = wv.label().to_string();
     let _ = wv.with_webview(move |p| unsafe {
         let Ok(core) = p.controller().CoreWebView2() else { return };
-        let _ = core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        // The plain filter only sees the page itself and frames of the same site. This one also covers frames of other sites and background scripts.
+        let all = core.cast::<ICoreWebView2_22>().and_then(|c| c.AddWebResourceRequestedFilterWithRequestSourceKinds(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL));
+        if all.is_err() { let _ = core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL); }
         // Strict tracking prevention: blocks third-party tracking cookies and storage (same profile for every tab).
         if let Ok(c13) = core.cast::<ICoreWebView2_13>() {
             if let Ok(p3) = c13.Profile().and_then(|p| p.cast::<ICoreWebView2Profile3>()) {

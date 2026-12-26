@@ -34,7 +34,7 @@ window.HushEcho = function (A) {
     LS.set('posts', all); return all[p.id]; }
   function fromEvent(e, aud) {      // signed public event or unwrapped rumor -> post
     const t = n => (e.tags.find(x => x[0] === n) || [])[1];
-    let img = null; try { const j = t('hush-img'); if (j) img = JSON.parse(j); } catch {}
+    let img = null; try { const j = t('hush-img'); if (j && j.length < 60000) img = JSON.parse(j); } catch {}
     const exp = +t('expiration') || 0, re = e.tags.find(x => x[0] === 'e' && x[3] === 'reply');
     let quote = null; try { const q = JSON.parse(t('hush-q') || 'null'); if (q && /^[0-9a-f]{64}$/.test(q.pk || '')) quote = { id: String(q.id || '').slice(0, 64), pk: q.pk, text: String(q.text || '').slice(0, 280), img: !!q.img }; } catch {}
     let poll = null; try { const o = JSON.parse(t('hush-poll') || 'null'); if (Array.isArray(o) && o.length >= 2) poll = o.slice(0, 4).map(x => String(x).slice(0, 60)); } catch {}
@@ -65,16 +65,17 @@ window.HushEcho = function (A) {
       if (!un && p.pk === me()) notify({ k: 'l' + target + r.pubkey, type: 'like', from: r.pubkey, post: target }); if (view.open) paint(); }
   }
   function onPublic(e) {
+    if (JSON.stringify(e).length > 90000) return;   // public posts come from anyone: none may take more than its share
     if (M.contacts()[e.pubkey]?.blocked) return;
     if (e.kind === K_PROFILE) { try { const j = JSON.parse(e.content); if (j.hidden) { setProfile(e.pubkey, { public: false }); return; }
       const okm = m => m && /^[0-9a-f]{64}$/.test(m.x || '') && /^https:\/\//.test(m.url || '') ? m : null;
       setProfile(e.pubkey, { name: String(j.name || '').slice(0, 40), bio: String(j.bio || '').slice(0, 300), public: true, echo: true, at: e.created_at, avatar: okm(j.avatar), banner: okm(j.banner), pin: /^[0-9a-f]{64}$/.test(j.pin || '') ? j.pin : null }); } catch {} return; }
     if (e.kind === K_PACK) { try { const ppl = e.tags.filter(t => t[0] === 'p' && /^[0-9a-f]{64}$/.test(t[1])).map(t => t[1]).slice(0, 150); const d = (e.tags.find(t => t[0] === 'd') || [])[1] || '';
-      const name = String((e.tags.find(t => t[0] === 'title') || [])[1] || 'Starter pack').slice(0, 60); if (!ppl.length) return; const all = LS.get('packs', {}); all[e.pubkey + ':' + d] = { id: e.pubkey + ':' + d, pk: e.pubkey, name, people: ppl, at: e.created_at }; LS.set('packs', all); } catch {} return; }
+      const name = String((e.tags.find(t => t[0] === 'title') || [])[1] || 'Starter pack').slice(0, 60); if (!ppl.length) return; const all = LS.get('packs', {}); all[e.pubkey + ':' + d] = { id: e.pubkey + ':' + d, pk: e.pubkey, name, people: ppl, at: e.created_at }; const pk2 = Object.keys(all); if (pk2.length > 100) pk2.sort((a, b) => all[a].at - all[b].at).slice(0, pk2.length - 100).forEach(k => delete all[k]); LS.set('packs', all); } catch {} return; }
     if (e.kind === 5) { const all = posts(); for (const t of e.tags) if (t[0] === 'e' && Object.hasOwn(all, t[1]) && all[t[1]].pk === e.pubkey) delete all[t[1]]; LS.set('posts', all); if (view.open) paint(); return; }
     if (e.kind === K_POST) { const p = savePost(fromEvent(e, 'public')); if (p.replyTo === me()) notify({ k: 'r' + p.id, type: 'reply', from: p.pk, post: p.reply, reply: p.id }); if (view.open) paint(); return; }
     if (e.kind === K_VOTE) return gotVote(e);
-    if (e.kind === K_LIKE) { const target = tid(e); if (!target) return; const all = posts(); const p = all[target]; if (!p) { (pendLikes[target] = pendLikes[target] || new Set()).add(e.pubkey); return; }
+    if (e.kind === K_LIKE) { const target = tid(e); if (!target) return; const all = posts(); const p = all[target]; if (!p) { if (Object.keys(pendLikes).length > 2000) return; (pendLikes[target] = pendLikes[target] || new Set()).add(e.pubkey); return; }
       if (!(p.likes || []).includes(e.pubkey)) { p.likes = [...(p.likes || []), e.pubkey]; LS.set('posts', all); } if (p.pk === me()) notify({ k: 'l' + target + e.pubkey, type: 'like', from: e.pubkey, post: target }); if (view.open) paint(); return; }
     if (e.kind === K_REPOST) { try { const orig = JSON.parse(e.content); if (orig && orig.kind === K_POST && N.verifyEvent(orig)) { savePost({ ...fromEvent(orig, 'public'), boostedBy: e.pubkey, boostAt: e.created_at * 1000 });
       if (orig.pubkey === me()) notify({ k: 'b' + e.id, type: 'repost', from: e.pubkey, post: orig.id }); if (view.open) paint(); } } catch {} }
@@ -87,7 +88,7 @@ window.HushEcho = function (A) {
     if (p.aud === 'public') M.broadcast(M.sign({ kind: K_VOTE, content: String(v), tags: [['e', p.id], ['p', p.pk]] }));
     else M.wrapTo([p.pk], K_VOTE, String(v), [['e', p.id]]);
     const all = posts(), x = all[p.id]; x.votes = x.votes || {}; if (v < 0) delete x.votes[me()]; else x.votes[me()] = v; LS.set('posts', all); paint(); }
-  function setProfile(pk, p) { const all = profiles(); all[pk] = { ...(all[pk] || {}), ...p }; LS.set('profiles', all); }
+  function setProfile(pk, p) { const all = profiles(); all[pk] = { ...(all[pk] || {}), ...p }; const ks = Object.keys(all); if (ks.length > 3000) { const keep = new Set([...M.friends(), ...follows(), me(), pk]); ks.filter(k => !keep.has(k)).sort((a, b) => (all[a].at || 0) - (all[b].at || 0)).slice(0, ks.length - 2500).forEach(k => delete all[k]); } LS.set('profiles', all); }
 
   // ---------------------------------------------------------------- subscriptions (public side, through Tor)
   let subbed = false;

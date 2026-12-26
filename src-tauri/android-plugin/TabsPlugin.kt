@@ -57,6 +57,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         var box: SwipeRefreshLayout? = null   // pull-to-refresh container around the WebView
         /** Current page URL, readable from WebView's network thread (WebView methods like getUrl() are UI-thread only). */
         @Volatile var page: String = url
+        var crashed = false; var diedAt = 0L   // the page's process ended (see onRenderProcessGone)
         var auto = 0   // downloads started since you last touched the page
     }
     private val tabs = LinkedHashMap<String, Tab>()
@@ -221,7 +222,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         act.window.decorView.postDelayed({ cm.removePrimaryClipChangedListener(l); if (mine && Build.VERSION.SDK_INT >= 28) try { cm.clearPrimaryClip() } catch (e: Throwable) {} }, 60_000)
         i.resolve() } }
     @Command fun freshKey(i: Invoke) { vault.edit().remove("disk-key").commit(); try { Native.setDiskKey(diskKey()) } catch (e: Throwable) {}; i.resolve() }
-    @Command fun clearPlaces(i: Invoke) { posPrefs.edit().clear().putInt("v", 2).apply(); i.resolve() }
+    @Command fun clearPlaces(i: Invoke) { posPrefs.edit().clear().putInt("v", 2).putBoolean("web", true).apply(); i.resolve() }
     private fun posLoad(page: String): String? { val v = posPrefs.getString(posKey(page) ?: return null, null) ?: return null
         val ts = v.substringBefore('|').toLongOrNull() ?: return null
         return if (System.currentTimeMillis() - ts > 30L * 86400_000L) null else org.json.JSONObject(v.substringAfter('|')).put("k", page).toString() }
@@ -339,7 +340,11 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         vault.edit().remove("vault-pw").apply()   // older versions kept the Vault's master password under a key that needed no fingerprint
         HushGuard.lost = { act.runOnUiThread { if (torOn) emit("guardLost", JSObject()) } }
         try { Native.setDiskKey(diskKey()) } catch (e: Throwable) {}   // before the app reads its files
-        if (posPrefs.getInt("v", 1) != 2) posPrefs.edit().clear().putInt("v", 2).apply()   // older versions kept page addresses here in the clear
+        // Ordinary tabs used to share a profile with Hush's own screens. What websites left there goes; Hush's own storage stays.
+        if (privateSupported() && !posPrefs.getBoolean("web", false)) try { CookieManager.getInstance().removeAllCookies(null)
+            WebStorage.getInstance().getOrigins { m -> try { m?.keys?.forEach { o -> val h = Uri.parse(o.toString()).host ?: ""; if (h.isNotEmpty() && !h.endsWith("localhost")) WebStorage.getInstance().deleteOrigin(o.toString()) } } catch (e: Throwable) {} }
+            posPrefs.edit().putBoolean("web", true).apply() } catch (e: Throwable) {}
+        if (posPrefs.getInt("v", 1) != 2) posPrefs.edit().clear().putInt("v", 2).putBoolean("web", true).apply()   // older versions kept page addresses here in the clear
         // Whatever a private or Tor tab left behind last time, before anything uses those profiles again.
         if (privateSupported()) for (n in listOf(PRIVATE, TOR)) try { ProfileStore.getInstance().deleteProfile(n) } catch (e: Throwable) {}
         leaveHint = { act.runOnUiThread { leaving() } }
@@ -454,8 +459,13 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "camera"; PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "microphone"; else -> null } }
     private fun decide(r: PermissionRequest, allow: Boolean) { val res = r.resources.filter { it == PermissionRequest.RESOURCE_VIDEO_CAPTURE || it == PermissionRequest.RESOURCE_AUDIO_CAPTURE }
         if (allow && res.isNotEmpty()) { ensureOs(webKinds(r)); r.grant(res.toTypedArray()) } else r.deny() }
+    /** A question is open. (After a minute it no longer counts, in case its answer never came.) */
+    private var askedAt = 0L
+    private fun asking() = (pendingPerm != null || pendingGeo != null) && System.currentTimeMillis() - askedAt < 60_000
+    /** Only a page you can see may ask. */
+    private fun onScreen(t: Tab) = !inBg && (t.id == active || t.id in panes())
     @Command fun permissionReply(i: Invoke) { val a = i.parseArgs(PermArgs::class.java)
-        act.runOnUiThread {
+        act.runOnUiThread { if (a.ask != 0L && a.ask != askedAt) return@runOnUiThread
             pendingPerm?.let { r -> val host = r.origin.host ?: ""; if (a.remember) webKinds(r).forEach { prefs.edit().putBoolean("$host|$it", a.allow).apply() }; decide(r, a.allow) }
             pendingPerm = null
             pendingGeo?.let { (origin, cb) -> val host = Uri.parse(origin).host ?: ""; if (a.remember) prefs.edit().putBoolean("$host|location", a.allow).apply()
@@ -533,6 +543,13 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         override fun onWindowVisibilityChanged(visibility: Int) {
             super.onWindowVisibilityChanged(if (visibility != View.VISIBLE && bgPlay && inBg && (tab.audio || tab.id in panes() || tab.id == active)) View.VISIBLE else visibility) }
     }
+    /** Background scripts of websites (service workers) fetch by themselves; the same blocking applies to them. Once per profile. */
+    private val watched = HashSet<String>()
+    private fun watchWorkers(w: WebView) { if (Build.VERSION.SDK_INT < 24) return
+        try { val c = if (privateSupported()) WebViewCompat.getProfile(w).let { p -> if (!watched.add(p.name)) return; p.serviceWorkerController } else { if (!watched.add("")) return; android.webkit.ServiceWorkerController.getInstance() }
+            c.setServiceWorkerClient(object : android.webkit.ServiceWorkerClient() { override fun shouldInterceptRequest(r: WebResourceRequest): WebResourceResponse? = try { val u = r.url.toString()
+                if (Native.danger(u) || (!torOn && Native.torSite(u)) || Native.shouldBlock(u, r.requestHeaders["Referer"] ?: u, "xmlhttprequest")) empty else null } catch (e: Throwable) { null } })
+        } catch (e: Throwable) { nlog("workers " + e) } }
     private fun make(t: Tab): WebView = TabView(t).also { w ->
         // Private tabs live in a separate, throw-away profile: own cookies, storage and cache, deleted with the last private tab.
         // This must be the first call on the WebView.
@@ -541,6 +558,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         else if (t.priv) try { WebViewCompat.setProfile(w, PRIVATE) } catch (e: Throwable) { t.url = "about:blank"; t.saved = null }
         // Spaces with their own sign-ins: each such Space keeps its own cookies and storage in a named profile.
         else if (t.space.isNotEmpty() && privateSupported()) try { WebViewCompat.setProfile(w, "space-" + t.space) } catch (e: Throwable) {}
+        else if (privateSupported()) try { WebViewCompat.setProfile(w, WEB) } catch (e: Throwable) {}
+        watchWorkers(w)
         // Scroll direction for the bottom toolbar (only direction changes and "near the top" are sent).
         var acc = 0; var lastDir = 0
         w.setOnScrollChangeListener { _, _, y, _, oy ->
@@ -592,6 +611,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                 val u = r.url.toString()
                 if (r.isForMainFrame) {
                     t.page = u
+                    if (t.crashed) { t.crashed = false; return WebResourceResponse("text/html", "utf-8", 200, "OK", mapOf("Cache-Control" to "no-store"), CRASH_HTML.byteInputStream()) }
                     // "Always open through Tor" while Tor is off: nothing is requested from the site; the app turns Tor on, then reloads.
                     try { if (!torOn && Native.torSite(u)) { emit("torNeeded", JSObject().apply { put("id", t.id); put("url", u) })
                         return WebResourceResponse("text/html", "utf-8", 200, "OK", emptyMap(), TOR_HTML.byteInputStream()) } } catch (e: Throwable) {}
@@ -601,9 +621,20 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
                     // Focus mode: a friendly page instead of the distracting site.
                     try { if (Native.focusBlock(u)) return WebResourceResponse("text/html", "utf-8", 200, "OK", emptyMap(), FOCUS_HTML.byteInputStream()) } catch (e: Throwable) {}
                 }
+                if (!r.isForMainFrame && try { Native.danger(u) } catch (e: Throwable) { false }) return empty   // a dangerous site inside another page
                 if (!r.isForMainFrame && !torOn && try { Native.torSite(u) } catch (e: Throwable) { false }) return empty   // nor as a part of other pages
                 return try { if (Native.shouldBlock(u, t.page, kindOf(r))) { countBlock(t); empty } else null } catch (e: Throwable) { null }
             }
+            /** The page used too much memory, or crashed on purpose. Without this Android closes the whole app. All tabs that shared its process are told. */
+            override fun onRenderProcessGone(v: WebView, d: android.webkit.RenderProcessGoneDetail): Boolean { act.runOnUiThread {
+                    (v.parent as? ViewGroup)?.removeView(v); val now = System.currentTimeMillis()
+                    if (peekTab === t) { peekTab?.wv = null; closePeek(true) }
+                    if (t.wv === v) { t.box?.let { b -> b.removeAllViews(); (b.parent as? ViewGroup)?.removeView(b) }; t.box = null; t.wv = null; t.saved = null; t.audio = false; t.crashed = true
+                        if (now - t.diedAt < 8000) { t.url = "about:blank"; t.crashed = false }; t.diedAt = now }   // twice in a row: leave it empty rather than go round in circles
+                    if (pendingPerm != null) pendingPerm = null
+                    try { v.destroy() } catch (e: Throwable) {}
+                    if (t.id == active || t.id in panes()) render() }
+                return true }
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                 return when (r.url.scheme) {
                     // Element picker result (Boosts → zap): only accepted for the site this tab is on.
@@ -682,16 +713,17 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
             // Camera / microphone: ask once per site (remembered if the user says so); private tabs always deny.
             override fun onPermissionRequest(r: PermissionRequest) { act.runOnUiThread {
                 val kinds = webKinds(r); val host = r.origin.host ?: ""
-                if (kinds.isEmpty() || t.priv || torOn) { r.deny(); return@runOnUiThread }
+                if (kinds.isEmpty() || t.priv || torOn || !onScreen(t)) { r.deny(); return@runOnUiThread }
                 val known = kinds.map { saved(host, it) }
                 if (known.all { it == true }) decide(r, true) else if (known.any { it == false }) decide(r, false)
-                else { pendingPerm?.deny(); pendingPerm = r; emit("permission", JSObject().apply { put("host", host); put("kinds", org.json.JSONArray(kinds)) }) } } }
+                else if (asking()) r.deny()   // one question at a time: an answer must never count for a second one
+                else { askedAt = System.currentTimeMillis(); pendingPerm = r; emit("permission", JSObject().apply { put("ask", askedAt); put("host", host); put("kinds", org.json.JSONArray(kinds)) }) } } }
             override fun onPermissionRequestCanceled(r: PermissionRequest) { if (pendingPerm == r) pendingPerm = null }
             override fun onGeolocationPermissionsShowPrompt(origin: String, cb: GeolocationPermissions.Callback) {
                 val host = Uri.parse(origin).host ?: ""
-                if (t.priv || torOn) { cb.invoke(origin, false, false); return }   // your location would undo Tor, even on a site you once allowed
+                if (t.priv || torOn || !onScreen(t)) { cb.invoke(origin, false, false); return }   // your location would undo Tor, even on a site you once allowed
                 when (saved(host, "location")) { true -> { ensureOs(listOf("location")); cb.invoke(origin, true, false) }; false -> cb.invoke(origin, false, false)
-                    else -> { pendingGeo = origin to cb; emit("permission", JSObject().apply { put("host", host); put("kinds", org.json.JSONArray(listOf("location"))) }) } } }
+                    else -> if (asking()) cb.invoke(origin, false, false) else { askedAt = System.currentTimeMillis(); pendingGeo = origin to cb; emit("permission", JSObject().apply { put("ask", askedAt); put("host", host); put("kinds", org.json.JSONArray(listOf("location"))) }) } } }
             override fun onReceivedIcon(v: WebView, icon: android.graphics.Bitmap?) { if (icon == null || t.priv || torOn) return
                 try { val b = android.graphics.Bitmap.createScaledBitmap(icon, 48, 48, true); val out = java.io.ByteArrayOutputStream()
                     b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
@@ -1144,8 +1176,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     @Command fun clearData(i: Invoke) { act.runOnUiThread {
         CookieManager.getInstance().removeAllCookies(null); WebStorage.getInstance().deleteAllData()
         // Workspaces with their own sign-ins keep separate cookies and storage: clear those too.
-        if (privateSupported()) try { ProfileStore.getInstance().allProfileNames.filter { it.startsWith("space-") || it == PRIVATE || it == TOR }.forEach { wipeProfile(it) } } catch (e: Throwable) {}
-        posPrefs.edit().clear().putInt("v", 2).apply()
+        if (privateSupported()) try { ProfileStore.getInstance().allProfileNames.filter { it.startsWith("space-") || it == WEB || it == PRIVATE || it == TOR }.forEach { wipeProfile(it) } } catch (e: Throwable) {}
+        posPrefs.edit().clear().putInt("v", 2).putBoolean("web", true).apply()
         WebViewDatabase.getInstance(act).clearHttpAuthUsernamePassword(); WebViewDatabase.getInstance(act).clearFormData()
         tabs.values.forEach { it.wv?.clearCache(true); it.wv?.clearHistory(); it.wv?.clearFormData() } }; i.resolve() }
     /** Space (device px) the chrome bars take at the top and bottom; tab views sit between them. */
@@ -1324,7 +1356,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
     @InvokeArg class JsArgs { var js: String = "" }
     @InvokeArg class InsetArgs { var px: Int = 0; var bottom: Int = 0 }
     @InvokeArg class PrefArgs { var textZoom: Int = 100; var desktop: Boolean = false; var pullRefresh: Boolean = true; var bgPlay: Boolean = true }
-    @InvokeArg class PermArgs { var allow: Boolean = false; var remember: Boolean = true }
+    @InvokeArg class PermArgs { var allow: Boolean = false; var remember: Boolean = true; var ask: Long = 0 }
     @InvokeArg class HostArgs { var host: String = "" }
     @InvokeArg class DiscardArgs { var minutes: Int = 0; var id: String = ""; var keep: String = "" }
     @InvokeArg class NavArgs { var action: String = "" }
@@ -1337,6 +1369,8 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
 
     companion object {
         private const val PRIVATE = "hush-private"; private const val TOR = "hush-tor"
+        /** Ordinary tabs. A profile of its own means a process of its own, so a website never shares memory with Murmur, the Vault and the rest of Hush. */
+        private const val WEB = "web"
         /** Tells Hush whether this page is playing sound (for the speaker icon). */
         /** Keep-playing guard (Hush in the background): remembers what was playing; if the site or the system pauses it,
          *  asks Hush (hush-bg://) whether to resume. Returns true if something was playing. A pause you make with the
@@ -1374,6 +1408,7 @@ class TabsPlugin(private val act: Activity) : Plugin(act) {
         private const val BG_PLAY_JS = "(()=>{if(window.__hushBg)return;window.__hushBg=1;try{Object.defineProperty(document,'visibilityState',{get:()=>'visible'});" +
             "Object.defineProperty(document,'hidden',{get:()=>false});Object.defineProperty(document,'webkitVisibilityState',{get:()=>'visible'});" +
             "for(const e of ['visibilitychange','webkitvisibilitychange','pagehide','blur'])addEventListener(e,x=>x.stopImmediatePropagation(),true)}catch(e){}})()"
+        private val CRASH_HTML = """<!doctype html><meta name=viewport content="width=device-width"><title>This page stopped working</title><style>body{margin:0;min-height:100vh;display:grid;place-content:center;gap:12px;text-align:center;font:16px system-ui;padding:24px;background:#f5f5f4;color:#161616}p{color:#666;margin:0;max-width:320px}a{justify-self:center;margin-top:8px;padding:12px 22px;border-radius:99px;background:#161616;color:#fff;text-decoration:none;font-weight:600}@media(prefers-color-scheme:dark){body{background:#111;color:#eee}p{color:#aaa}a{background:#eee;color:#111}}</style><h2 style="margin:0">This page stopped working</h2><p>It crashed or used too much memory. The rest of Hush is fine.</p><a href="">Try again</a>"""
         private const val TOR_HTML = "<!doctype html><meta name=viewport content='width=device-width'><title>Tor</title>" +
             "<body style='margin:0;display:grid;place-items:center;height:100vh;font:16px system-ui;background:#111;color:#eee'><p style='text-align:center;padding:24px'>This site only opens through Tor.</p>"
         private const val DANGER_HTML = "<!doctype html><meta name=viewport content='width=device-width'><title>Dangerous site</title>" +
