@@ -49,6 +49,16 @@ p0=visit(RED+'https%3A%2F%2Fexample.org%2F%3Fctl','example.org/?ctl'); ok('the r
 ui=find(ports,'tauri.localhost',30); ui.js("setPref('tor_sites','example.net');window.__sf=setTor;window.torFor=async u=>{window.__tf=u};1"); go(RED+'https%3A%2F%2Fzzredir.example.net%2F'); time.sleep(12)
 tt=titles(); ok('always-through-Tor also holds after a redirect',any(a=='Tor' for a,_ in tt),tt); ok('and the site’s name is not even looked up',not dns('zzredir'))
 pg=visit('https://example.com/?emb','example.com/?emb'); pg.js("for(const r of ['dns-prefetch','preconnect']){const l=document.createElement('link');l.rel=r;l.href='https://zz'+r+'.example.net';document.head.append(l)};new Image().src='https://zzimage.example.net/x.png';1"); time.sleep(6); r5={k:dns('zz'+k) for k in('preconnect','image')}; ok('nor when another page embeds it or connects early',not any(r5.values()),r5); note('dns-prefetch of an always-Tor site: '+str(dns('zzdns-prefetch'))); ui=find(ports,'tauri.localhost',30); ui.js("setPref('tor_sites','');1")
+# one bad page must not take Hush down with it, and must not run in the same process as Hush's own screens
+def procs(): return sorted(set(re.findall(r'(\S*sandboxed_process\S*)',sh('ps -A -o PID,NAME'))))
+pc=visit('https://example.com/?crash','example.com/?crash'); time.sleep(2); pid0=sh(f'pidof {P}').split()[0]; note('page processes: '+str(procs())); ui=find(ports,'tauri.localhost',30); ui.js("window.__alive=1;1")
+try: pc.call('Page.navigate',_t=8,url='chrome://crash')
+except Exception as e: note('crash sent: '+str(e)[:100])
+time.sleep(6); pid1=(sh(f'pidof {P}').split() or ['gone'])[0]; ok('a crashing page does not close Hush',pid0==pid1,(pid0,pid1))
+if pid0!=pid1: ui=start(); ui.js("document.querySelector('#wl')?.remove();touring=false;syncNative();1")
+else:
+    ui=find(ports,'tauri.localhost',30); ok('Hush’s own screens keep running through it',ui.js('window.__alive')==1); tt=titles(); ok('the tab says what happened',any('stopped working' in str(a) for a,_ in tt),tt)
+    c2=visit('https://example.com/?again','example.com/?again'); ok('and pages open again',c2.js('location.search')=='?again')
 # Hush's own downloader
 def grab(u,wait=90):
     ui.js(f"native('downloadUrl',{{url:{json.dumps(u)},ua:'Mozilla/5.0'}}).then(()=>1)",_t=30); time.sleep(1)

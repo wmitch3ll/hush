@@ -89,7 +89,20 @@ ui.js("inv('copy_secret',{text:'pass-phrase-77'})"); clip=lambda:subprocess.run(
 fm=subprocess.run(['powershell','-sta','-c',"Add-Type -A System.Windows.Forms;[Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ','"],capture_output=True,text=True).stdout; ok('and is kept out of clipboard history and sync','CanIncludeInClipboardHistory' in fm and 'CanUploadToCloudClipboard' in fm,fm)
 # "always through Tor" must hold for redirects and embedded parts too
 ui.js("setPref('tor_sites','example.net').then(()=>{window.torMove=async()=>{};1})"); ui.js("openTab('https://postman-echo.com/redirect-to?url=https%3A%2F%2Fzzredir.example.net%2F')"); time.sleep(8); ok('always-through-Tor holds after a redirect',not dns('zzredir'))
-p2=find(ports,'https://example.com',60); p2.js("new Image().src='https://zzimage.example.net/x.png';1"); time.sleep(5); ok('nor is such a site contacted as part of another page',not dns('zzimage')); ui.js("setPref('tor_sites','').then(()=>1)")
+p2=find(ports,'https://example.com',60); p2.js("new Image().src='https://zzimage.example.net/x.png';1"); time.sleep(5); ok('nor is such a site contacted as part of another page',not dns('zzimage')); 
+# the same from inside a frame of another site, which Windows runs in a process of its own, and from that site's background script
+import base64 as b64m,urllib.request
+def frame_host():
+    for b in ('https://httpbin.org','https://httpbingo.org','https://httpbun.com','https://eu.httpbin.org','https://nghttp2.org/httpbin'):
+        try:
+            r=urllib.request.urlopen(urllib.request.Request(b+'/base64/'+b64m.urlsafe_b64encode(b'<b>hush-ok</b>').decode(),headers={'User-Agent':'Mozilla/5.0'}),timeout=15)
+            if b'hush-ok' in r.read(): return b
+        except Exception as e: note(f'{b}: {str(e)[:80]}')
+FH=frame_host(); ok('a public page service is available for the frame test',FH)
+html=b'<body>hush-frame<img src="https://zzframe.example.net/x.png"><img src="https://ctlframe.example.com/x.png"></body>'
+p2.js("(()=>{const f=document.createElement('iframe');f.src='"+str(FH)+"/base64/"+b64m.urlsafe_b64encode(html).decode()+"';document.body.append(f);const g=document.createElement('iframe');g.sandbox='allow-scripts';g.srcdoc='<img src=https://zzsand.example.net/x.png><img src=https://ctlsand.example.com/x.png>';document.body.append(g);return 1})()"); time.sleep(10)
+note('frame of another site: '+str({k:dns(k+'.example.com') for k in('ctlframe','ctlsand')})); ok('nor from inside a frame of another site',not dns('zzframe.example.net') and not dns('zzsand.example.net'),(dns('zzframe.example.net'),dns('zzsand.example.net')))
+ui.js("setPref('tor_sites','').then(()=>1)")
 # Tor tab, over the real Tor network
 print('starting Tor…',flush=True); t0=time.time()
 try:
