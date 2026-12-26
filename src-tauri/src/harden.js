@@ -55,7 +55,7 @@
     if (fd) Object.defineProperty(HTMLIFrameElement.prototype, "contentDocument", { configurable: true, get() { const doc = fd.get.call(this); try { if (doc && doc.defaultView && doc.defaultView.open !== guardOpen) doc.defaultView.open = guardOpen; } catch (_) {} return doc; } });
   } catch (_) {}
   try { const u = new URL(location.href);
-    ["fbclid","gclid","utm_source","utm_medium","utm_campaign","utm_term","utm_content","mc_eid","msclkid"].forEach(k => u.searchParams.delete(k));
+    ["fbclid","gclid","utm_source","utm_medium","utm_campaign","utm_term","utm_content","mc_eid","msclkid"].forEach(k => { if (u.searchParams.has(k)) u.searchParams.delete(k); });   /* touching it at all rewrites "?a" as "?a=", which some sites take for another page */
     if (u.href !== location.href) history.replaceState(null, "", u.href); } catch (_) {}
   // Hardware / canvas / WebGL / audio fingerprinting is handled by farble.js (per-site randomized values).
   // Thin scrollbars everywhere (split panes, small windows): a low-priority default — :where() has zero

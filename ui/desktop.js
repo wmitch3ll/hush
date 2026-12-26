@@ -740,7 +740,7 @@ function renderSite(){const t=tab(cur),p=$('#panel');if(!t)return closePanel();c
   <h3>Open on your phone</h3><div class=qr>${(()=>{try{return hushQR.svg(t.url)}catch(e){return ''}})()}</div>
   <p style="color:var(--mute);text-align:center;font-size:12px;margin-top:8px">Scan with your phone’s camera</p>`;
   $('#st-note').oninput=e=>HX.tabNote.set(t.url,e.target.value);
-  $('#st-tor').onclick=async()=>{await toggleList('tor_sites',siteKey(h));renderSite();if(torSite(h)&&!t.tor){const id=t.id;if(await openTab(t.url,{tor:true}))closeTab(id,true)}};
+  $('#st-tor').onclick=async()=>{await toggleList('tor_sites',siteKey(h));renderSite();if(!torSite(h)&&(await inv('tor_only_now').catch(()=>[])||[]).some(s=>h==s||h.endsWith('.'+s)))toast('Restart Hush to open this site without Tor');if(torSite(h)&&!t.tor){const id=t.id;if(await openTab(t.url,{tor:true}))closeTab(id,true)}};
   if($('#st-js'))$('#st-js').onclick=async()=>{await toggleList('js_allow',siteKey(h));inv('nav',{action:'reload'}).catch(()=>{});renderSite()};
   $('#st-shield').onclick=async()=>{await inv('toggle_shield',{host:h});off?allow.delete(h):allow.add(h);inv('nav',{action:'reload'});renderSite();draw()};
   if($('#st-fp'))$('#st-fp').onclick=async()=>{const site=siteKey(h),list=pref('fp_off').split(',').filter(Boolean);

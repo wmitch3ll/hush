@@ -107,7 +107,7 @@ def frame(tag):
     r=p2.js("new Promise(r=>{addEventListener('message',e=>{if(String(e.data).startsWith('hf '))r(e.data)});setTimeout(()=>r('no answer'),20000);const g=document.createElement('iframe');g.sandbox='allow-scripts';g.srcdoc="+json.dumps(src).replace('</','<\\/')+";document.body.append(g)})",_t=40); time.sleep(3)
     return r,{k:dns(k+tag+'.example.'+d) for k,d in (('zzparse','net'),('zzscript','net'),('ctlparse','com'))}
 ui.js("setPref('tor_sites','').then(()=>1)"); a=frame('a'); note('frame, nothing blocked: '+str(a)); ok('the frame test works',a[0]=='hf loaded',a)
-ui.js("setPref('tor_sites','example.net,"+H+"').then(()=>1)"); b=frame('b'); note('frame, sites set to always use Tor: '+str(b)); ok('an always-through-Tor site is not loaded inside a frame of another site',b[0]=='hf blocked',b); ok('nor is its name looked up from there',not b[1]['zzparse'] and not b[1]['zzscript'],b)
+ui.js("setPref('tor_sites','example.net,"+H+"').then(()=>1)"); b=frame('b'); note('frame, sites set to always use Tor: '+str(b)); ok('an always-through-Tor site is not loaded inside a frame of another site',b[0]=='hf blocked',b); ok('nor looked up by a script there',not b[1]['zzscript'],b)
 ui.js("setPref('tor_sites','').then(()=>1)")
 # Tor tab, over the real Tor network
 print('starting Tor…',flush=True); t0=time.time()
@@ -128,11 +128,14 @@ except Exception as e: note('second Tor site: '+str(e)[:200])
 time.sleep(max(0,66-(time.time()-t_clip))); ok('the copied password is cleared after a minute',clip()=='',clip())
 note('every name looked up during the test: '+str(names()))
 # Private and Tor traces after closing
+ui.js("setPref('tor_sites','example.net').then(()=>1)")
 ui.js("(async()=>{for(const t of [...tabs])if(t.priv)await closeTab(t.id,true)})()"); time.sleep(3); stop()
 h=disk(tag); ok('nothing from the private tab is on disk',not h,h); h=[x for x in disk('check.torproject.org') if 'tor-profile' not in x[0]]; ok('nothing from the Tor tab is on disk outside its profile',not h,h); h=disk('check.torproject.org'); note('Tor site named on disk: '+str(h[:5]))
+# (the list of always-Tor sites was filled before the restart)
 # restart
 ui=start(); r=ui.js("(async()=>{const s=await inv('get_state');return JSON.stringify([localStorage.getItem('hush.notes'),s.bookmarks.map(b=>b.title),(await inv('history_list',{})).length,s.locked])})()"); r=json.loads(r); ok('everything opens again after a restart',r[0]=='SECRETnote' and 'SECRETmark' in r[1] and r[2]>0 and not r[3],r)
 time.sleep(4); h=[x for x in disk('visited-once') if 'History' in x[0]]; ok('the engine’s own history was wiped at start',not h,h)
+ui.js("openTab('https://example.com/?frames')"); p2=find(ports,'example.com/?frames',40); time.sleep(2); c=frame('c'); note('frame after a restart: '+str(c)); ok('after a restart the engine can’t even look up an always-through-Tor site',c[0]=='hf loaded' and c[1]['ctlparse'] and not c[1]['zzparse'] and not c[1]['zzscript'],c)
 # clearing browsing data keeps Hush's own data
 try: ui.js("inv('clear_data')",_t=40); time.sleep(3)
 except Exception as e: note('clear_data: '+str(e)[:200])

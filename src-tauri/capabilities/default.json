@@ -97,6 +97,7 @@
     "allow-toggle-fullscreen",
     "allow-toggle-shield",
     "allow-tor-new-identity",
+    "allow-tor-only-now",
     "allow-tor-start",
     "allow-tor-state",
     "allow-update-lists",

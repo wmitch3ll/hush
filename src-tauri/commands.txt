@@ -87,6 +87,7 @@ switch_tab
 toggle_fullscreen
 toggle_shield
 tor_new_identity
+tor_only_now
 tor_start
 tor_state
 update_lists

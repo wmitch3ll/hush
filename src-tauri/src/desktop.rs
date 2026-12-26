@@ -11,6 +11,21 @@ const WV2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProt
 /// Only for .github/workflows/device-tests.yml: lets the test connect to the pages. Never part of a build that ships.
 #[cfg(feature = "device-tests")]
 const WV2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,UserAgentClientHint --enable-features=OverlayScrollbar --autoplay-policy=no-user-gesture-required --remote-debugging-port=0";
+/// Browser arguments for everything except Tor tabs. Sites that must always use Tor get no address here at all: the engine looks names up by itself while it
+/// reads a page, before Hush is asked. The engine takes this only when it starts, so a change to the list counts fully from the next start (until then, and
+/// always, `intercept_win` stops the requests themselves).
+fn args() -> &'static str {
+    static A: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| args_for(&crate::PAGE_PREFS.read().tor_sites));
+    &A
+}
+fn args_for(sites: &[String]) -> String {
+    let ok = |s: &&String| (4..254).contains(&s.len()) && s.contains('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    let rules: Vec<String> = sites.iter().filter(ok).take(200).map(|s| format!("MAP {s} ~NOTFOUND , MAP *.{s} ~NOTFOUND")).collect();
+    if rules.is_empty() { WV2_ARGS.into() } else { format!("{WV2_ARGS} --host-resolver-rules=\"{}\"", rules.join(" , ")) }
+}
+/// Sites the running engine can't open directly: taken off the list since it started, or still on it.
+#[tauri::command]
+pub fn tor_only_now() -> Vec<String> { static A: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| crate::PAGE_PREFS.read().tor_sites.clone()); A.clone() }
 /// Browser arguments for Tor tabs. The proxy MUST be in here: on Windows, wry ignores `proxy_url` as soon as any arguments are given
 /// (up to build 151 Tor tabs connected directly because of that). The resolver rule is the safety net: without the proxy no name resolves, so nothing loads.
 fn tor_args(port: u16) -> String {
@@ -18,7 +33,9 @@ fn tor_args(port: u16) -> String {
 --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp --lang=en-US --accept-lang=en-US,en")
 }
 #[cfg(test)]
-mod tor_tests { #[test] fn tor_tabs_carry_the_proxy_themselves() { let a = super::tor_args(4321); assert!(a.contains(" --proxy-server=socks5://127.0.0.1:4321 ") && a.contains("MAP * ~NOTFOUND")); } }
+mod tor_tests { #[test] fn always_tor_sites_have_no_address() { let a = super::args_for(&["example.net".into(), "bad\" --x".into(), "nodot".into()]);
+        assert!(a.ends_with("--host-resolver-rules=\"MAP example.net ~NOTFOUND , MAP *.example.net ~NOTFOUND\""), "{a}"); assert_eq!(super::args_for(&[]), super::WV2_ARGS); }
+    #[test] fn tor_tabs_carry_the_proxy_themselves() { let a = super::tor_args(4321); assert!(a.contains(" --proxy-server=socks5://127.0.0.1:4321 ") && a.contains("MAP * ~NOTFOUND")); } }
 use std::path::{Path, PathBuf};
 use tauri::{webview::{DownloadEvent, PageLoadEvent, WebviewBuilder}, window::WindowBuilder, AppHandle, Emitter, LogicalPosition,
             LogicalSize, Manager, WebviewUrl, Window};
@@ -28,19 +45,20 @@ use tauri::{webview::{DownloadEvent, PageLoadEvent, WebviewBuilder}, window::Win
 
 pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     crate::init_state(app.handle());
+    let _ = (args(), tor_only_now());   // what the list says at start
     let win = WindowBuilder::new(app, "main").title("Hush").inner_size(1200.0, 800.0).build()?;
     let s = win.inner_size()?.to_logical::<f64>(win.scale_factor()?);
     // Every webview shares one engine environment, so the chrome uses the same extension setting as the tabs.
     win.add_child(
         WebviewBuilder::new("chrome", WebviewUrl::App("index.html".into())).browser_extensions_enabled(true)
-            .additional_browser_args(WV2_ARGS)
+            .additional_browser_args(args())
             // Tauri's file-drop handler swallows HTML drag & drop on Windows; we need it for reordering tabs/shortcuts.
             .disable_drag_drop_handler(),
         LogicalPosition::new(0.0, 0.0), LogicalSize::new(s.width, s.height))?;
     // The tab bar is its own small view that slides OVER the page (the page never resizes when it shows or hides).
     win.add_child(
         WebviewBuilder::new("rail", WebviewUrl::App("rail.html".into())).browser_extensions_enabled(true)
-            .additional_browser_args(WV2_ARGS)
+            .additional_browser_args(args())
             // Tauri's file-drop handler swallows HTML drag & drop on Windows; we need it for reordering tabs/shortcuts.
             .disable_drag_drop_handler(),
         LogicalPosition::new(-4000.0, 0.0), LogicalSize::new(1.0, 1.0))?;
@@ -96,7 +114,7 @@ pub async fn set_pop(app: AppHandle, x: f64, y: f64, w: f64, h: f64, visible: bo
         if !visible { return Ok(()); }
         let win = app.get_window("main").ok_or("no window")?;
         win.add_child(WebviewBuilder::new("pop", WebviewUrl::App("pop.html".into())).browser_extensions_enabled(true)
-            .additional_browser_args(WV2_ARGS).disable_drag_drop_handler(), pos, size).map_err(|e| e.to_string())?;
+            .additional_browser_args(args()).disable_drag_drop_handler(), pos, size).map_err(|e| e.to_string())?;
     }
     raise_rail(&app);
     Ok(())
@@ -810,8 +828,8 @@ fn make_tab_with(app: &AppHandle, input: String, private: bool, peek: bool, tor:
             .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
             .initialization_script_for_all_frames("(()=>{for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport','PublicKeyCredential','AuthenticatorResponse'])try{delete window[k];Object.defineProperty(window,k,{value:undefined})}catch(e){}try{Object.defineProperty(Navigator.prototype,'credentials',{get(){return undefined},configurable:false})}catch(e){}})();"),
         None => { let sp = SPACE.lock().clone();
-            if !sp.is_empty() && !private { builder.data_directory(app.path().app_data_dir().map_err(|e| e.to_string())?.join("spaces").join(sp)).additional_browser_args(WV2_ARGS) }
-            else { builder.additional_browser_args(WV2_ARGS) } }
+            if !sp.is_empty() && !private { builder.data_directory(app.path().app_data_dir().map_err(|e| e.to_string())?.join("spaces").join(sp)).additional_browser_args(args()) }
+            else { builder.additional_browser_args(args()) } }
     };
     #[cfg(feature = "new-window-api")]
     let builder = builder.on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny);
